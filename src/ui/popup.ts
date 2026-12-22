@@ -21,28 +21,50 @@ function notice(key?:string){
   byId('notice').textContent=key?t(key):'';
 }
 
-// Estimate the remaining work from completed network transfers, not RAM reads.
-// Once capacity runs out the next download depends on playback, so omit the ETA.
+// Keep the forecast local to this popup and this stream. Repainting the same
+// transfer (e.g. on a slow connection) must not count as another measurement.
+let trend:{instance:string;cap:number;remaining:number;bytes:number;densities:number[]};
+function estimate(data:BufferReport,capacity:number,seconds:number,density:number){
+  if(!trend || trend.instance!==data.instance || trend.cap!==capacity ||
+      data.remaining>trend.remaining+1 || data.remaining<trend.remaining-5 ||
+      (!data.bytes && trend.bytes)){
+    trend={instance:data.instance,cap:capacity,remaining:data.remaining,bytes:0,densities:[]};
+  }
+  const samples=trend.densities;
+  if(data.bytes!==trend.bytes || density!==samples.at(-1)){
+    samples.push(density);
+    if(samples.length>3)samples.shift();
+  }
+  trend.remaining=data.remaining;
+  trend.bytes=data.bytes;
+  // Apply the median bitrate to the current unbuffered duration.
+  const sorted=[...samples].sort((a,b)=>a-b);
+  const typical=sorted.length===3?sorted[1]:density;
+  // An ETA ends at the first boundary reached, even on very long videos.
+  return Math.min(seconds*typical,Math.max(0,capacity*MiB-data.bytes));
+}
+
 function forecast(data:BufferReport,capacity:number){
-  const result={speed:'',eta:'',tip:''};
-  if (!data || data.held || !['fetch','full'].includes(data.state)) return result;
-  if (data.state==='fetch' && data.rate>0){
+  const result={speed:'',message:''};
+  if (data.held || data.state!=='fetch'){
+    if(data.held || data.state!=='wait')trend=null;
+    return result;
+  }
+  if (data.rate>0){
     const large=data.rate>=MiB;
     const number=new Intl.NumberFormat(VprokUI.language,{maximumFractionDigits:large?1:0});
     result.speed=number.format(Math.max(1,data.rate/(large?MiB:1024)))+' '+t(large?'mbps':'kbps');
   }
-  if (!Number.isFinite(data.remaining)) return result;
-  const density=data.density || (data.extra>=60 ? data.bytes/data.extra : 0);
+  const density=data.density;
   const seconds=Math.max(0,data.remaining-data.ahead-data.extra);
-  const need=seconds*density;
-  if (!need) return result;
-  const expected=(data.bytes+need)/MiB;
-  if (expected>capacity) {
-    const next=VprokSettings.limits.find(n=>n>=expected);
-    result.tip=next?t('suggest',sizeLabel(next)):t('tooBig');
-  } else if(result.speed && data.density>0){
+  if (!Number.isFinite(data.remaining) || !seconds || !density) {
+    trend=null;
+    return result;
+  }
+  const need=estimate(data,capacity,seconds,density);
+  if (result.speed && need>0){
     const eta=Math.ceil(need/data.rate);
-    if(eta>0 && eta<86400)result.eta=t('eta',format(eta));
+    if(eta>0 && eta<86400)result.message=t('eta',format(eta));
   }
   return result;
 }
@@ -51,25 +73,30 @@ function showUsage(data:BufferReport) {
   const bytes=Math.max(0,data.bytes||0);
   const space=byId('space') as HTMLProgressElement;
   const sharing=Number.isInteger(data.budget) && !data.held && !['end','limited'].includes(data.state);
-  const cap=sharing?Math.min(limitMiB,data.budget):limitMiB;
+  const allocated=sharing?Math.min(limitMiB,data.budget):limitMiB;
+  const cap=data.diskFailed?Math.min(allocated,64+Math.ceil(data.diskBytes/MiB)):allocated;
   space.max=Math.max(1,cap);
   space.value=bytes/MiB;
   space.title=Math.floor(100*space.value/space.max)+' %';
+  if(data.diskBytes>0){
+    const mib=(n:number)=>Math.ceil(Math.max(0,n)/MiB)+' '+t('mb');
+    space.title+=' · '+t('inMemory',mib(bytes-data.diskBytes),mib(data.diskBytes));
+  }
   byId('used').textContent=cap ? Math.ceil(bytes/MiB)+' / '+cap+' '+t('mb') : t('noSpace');
-  const {speed,eta,tip}=forecast(data,cap);
-  byId('metrics').hidden=!speed;
+  const state=data.held && !hold.hidden?'held':data.state;
+  const {speed,message}=forecast(data,cap);
+  byId('metrics').hidden=!['wait','fetch','full'].includes(state);
   byId('speed').textContent=speed;
   byId('speed').title=t('rate');
-  byId('eta').textContent=eta;
+  byId('eta').title=message?t('until'):'';
+  byId('eta').textContent=state==='full'?t(data.diskFailed?'fallback':cap<limitMiB?'shared':'fullHint'):message;
   byId('hits').hidden=!data.hits;
   byId('hits').textContent=t('hits',data.hits);
-  const state=data.held && !hold.hidden?'held':data.state;
   const known=['held','offline','saveData','wait','fetch','full','end','retry','gap','limited'];
   byId('queue').textContent=t(known.includes(state)?state:'checking');
-  if(cap<limitMiB && state==='full')return t('shared');
   if(state==='limited')return t(data.restriction||'limitedHint');
-  const help:Record<string,string>={held:'heldHint',offline:'offlineHint',saveData:'dataHint',full:'fullHint',retry:'retryHint',gap:'gapHint'};
-  return (tip && cap<limitMiB?t('shared'):tip) || (Object.hasOwn(help,state)?t(help[state]):'');
+  const help:Record<string,string>={held:'heldHint',offline:'offlineHint',saveData:'dataHint',retry:'retryHint',gap:'gapHint'};
+  return Object.hasOwn(help,state)?t(help[state]):'';
 }
 
 function showMeter(data:BufferReport,goal:number){
@@ -100,7 +127,7 @@ async function refresh() {
   const unknown=data?.engine==='HTML5';
   const bufferOnly=data?.bufferOnly===true || ['dash.js','Shaka'].includes(data?.engine);
   connect.hidden=!access || !!data || !siteOrigin;
-  access?.display(!!data || connected);
+  if (data && error==='reloadPlayer') error='';
   connect.textContent=t(connected?'again':'connect');
   byId('options').hidden=!siteOrigin || !data || unknown;
   byId('engine').textContent=data?.engine||'';
@@ -113,17 +140,19 @@ async function refresh() {
     button.setAttribute('aria-pressed',String(n===effective));
   }
   cache.hidden=target!==-1 || native || bufferOnly || unknown || !(data?.actual>0);
+  if(cache.hidden)trend=null;
   hold.hidden=cache.hidden || ['end','limited','saveData','offline'].includes(data?.state);
   hold.setAttribute('aria-pressed',String(!!data?.held));
   hold.textContent=t(data?.held?'restart':'pause');
   byId('state').textContent=t(!siteOrigin?'':missingPage?'missing':!data && !connected && access?'inactive':!data?'none':data.paused?'paused':'playing');
+  access?.display(!!data || connected);
   showMeter(data,native||unknown?60:effective);
   const status=cache.hidden?'':showUsage(data);
   let text;
   if(error)text=t(error);
   else if(!siteOrigin)text=t(integration?'siteOnly':'https');
   else if(missingPage)text=t('reload');
-  else if(!data)text=t(connect.hidden?'start':connected?'search':'permission');
+  else if(!data)text=access?'':t('start');
   else if(unknown)text=t(['live','protected'].includes(data.reason)?data.reason:'unknown');
   else if(native)text=t(target?'nativeOn':'nativeOff');
   else if(!target)text=t(bufferOnly?'limitedHint':'defaultHint');
@@ -133,6 +162,8 @@ async function refresh() {
   else if(data.actual<target)text=t('capped',format(data.actual));
   else if(data.ahead+0.3>=(data.remaining??Infinity))text=t('end');
   else text=t(data.ahead>=target?'ready':'filling');
+  if(access && data && !error && !unknown && data.actual>=0 &&
+      (native || !target || bufferOnly || target>0 && data.actual>=target)) text='';
   if(hint.textContent!==text)hint.textContent=text;
 }
 
@@ -140,7 +171,7 @@ function render(settings:Partial<BufferSettings>) {
   ({ target, limitMiB } = VprokSettings.normalize(settings));
   cache.hidden = target !== -1;
   limit.value = String(limitMiB);
-  document.querySelector<HTMLElement>('#ram').hidden = limitMiB <= 512;
+  byId('ram').hidden=limitMiB<=512 || (!integration && !privateTab && (byId('cacheStorage') as HTMLSelectElement)?.value!=='ram');
   for (const button of buttons) button.setAttribute('aria-pressed',String(Number(button.value) === target));
   refresh();
 }
@@ -212,6 +243,26 @@ async function init() {
   limit.onchange = () => save({ limitMiB: Number(limit.value) });
   if (!privateTab) {
     if (siteOrigin && integration) integration.setup();
+    const storage=byId('cacheStorage') as HTMLSelectElement;
+    if(storage && !integration){
+      let saved=(await chrome.storage.local.get('cacheStorage')).cacheStorage==='ram'?'ram':'auto';
+      function showStorage(){
+        storage.value=saved;
+        byId('storageHelp').textContent=t(saved==='ram'?'ramHelp':'storageHelp');
+        byId('ram').hidden=saved!=='ram' || limitMiB<=512;
+      }
+      showStorage();
+      VprokUI.listen(showStorage);
+      storage.onchange=async()=>{
+        storage.disabled=true;
+        try{
+          await chrome.storage.local.set({cacheStorage:storage.value});
+          saved=storage.value;
+          notice();
+        }catch{notice('saveFailed')}
+        finally{storage.disabled=false;showStorage();}
+      };
+    }
     const pool=byId('pool') as HTMLSelectElement;
     const {poolMiB}=await chrome.storage.local.get('poolMiB');
     let savedPool=String(VprokSettings.limits.includes(poolMiB)?poolMiB:1024);

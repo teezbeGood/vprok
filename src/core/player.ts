@@ -1,5 +1,6 @@
 import type {Fragment, HlsInstance, Transfer} from '../adapters/types';
 import { detect, progressive, tune, read } from '../adapters/media';
+import { discard, transfer } from './spill';
 // MAIN world. No privileged requests, extension APIs or global network hooks.
 (() => {
   const marker = Symbol.for('vprok.player');
@@ -7,9 +8,11 @@ import { detect, progressive, tune, read } from '../adapters/media';
   Reflect.set(window,marker,true);
   const MiB = 1024 * 1024;
   const MAX_FRAGMENT = 16 * 1024 * 1024;
+  const HOT = 64 * MiB;
+  let nextId=0;
   let active: {
     video:HTMLVideoElement; hls?:HlsInstance; player?:object;
-    set(mode:Mode,limit:number,held:boolean):BufferReport;
+    set(mode:Mode,limit:number,held:boolean,hybrid?:boolean):BufferReport;
     close():void;
   } | null = null;
 
@@ -27,7 +30,9 @@ import { detect, progressive, tune, read } from '../adapters/media';
     const original = { fLoader: config.fLoader, maxBufferLength: config.maxBufferLength,
       maxMaxBufferLength: config.maxMaxBufferLength };
     // Map order follows the playlist. Keep the nearest segments when shrinking.
-    const cache = new Map<string,{size:number;data:ArrayBuffer;transferMs:number}>();
+    type Entry={size:number;data?:ArrayBuffer;id?:number;transferMs:number;reading?:Promise<ArrayBuffer>};
+    const cache = new Map<string,Entry>();
+    let diskBytes=0, hybrid=false, diskFailed=false, warming=false, moving=false;
     let limit = 0, blocked:{key:string; size:number} = null, held = false, refused:string, first = 0, ordered = false;
     const busy = new Set();
     // Recent successful transfers only. Reading the queue size would also count
@@ -54,7 +59,65 @@ import { detect, progressive, tune, read } from '../adapters/media';
 
     function remove(key:string) {
       const entry = cache.get(key);
-      if (entry) { bytes -= entry.size; cache.delete(key); }
+      if (!entry)return;
+      if(entry.id){diskBytes-=entry.size;discard(entry.id);}
+      bytes -= entry.size;
+      cache.delete(key);
+    }
+    function readDisk(key:string,entry:Entry){
+      return entry.reading??=transfer(entry.id).then(({ok,data})=>{
+        if(cache.get(key)!==entry)throw Error('Expired');
+        if(!ok || data?.byteLength!==entry.size || Object.prototype.toString.call(data)!=='[object ArrayBuffer]'){
+          diskFailed=true;
+          remove(key);
+          throw Error('Missing fragment');
+        }
+        entry.reading=null;
+        return data instanceof ArrayBuffer?data:ArrayBuffer.prototype.slice.call(data,0);
+      });
+    }
+    // When switching a populated RAM queue to Auto, keep every block readable
+    // until its write succeeds. Move the far end first, one block at a time.
+    async function moveTail(){
+      if(moving || bytes-diskBytes<=HOT)return;
+      moving=true;
+      try{
+        for(const [key,entry] of Array.from(cache).reverse()){
+          if(!hybrid || diskFailed || bytes-diskBytes<=HOT || closed)break;
+          if(entry.id || cache.get(key)!==entry)continue;
+          const id=++nextId;
+          const reply=await transfer(id,entry.data);
+          if(!hybrid || cache.get(key)!==entry || !reply.ok){
+            discard(id);
+            if(hybrid && cache.get(key)===entry)diskFailed=true;
+            break;
+          }
+          entry.id=id;
+          entry.data=undefined;
+          diskBytes+=entry.size;
+        }
+      }finally{moving=false;}
+    }
+    // Move the nearest disk block into a free RAM slot before hls.js needs it.
+    // A seek straight into the cold tail also works while a promotion is pending.
+    function warm(){
+      if(warming || !diskBytes || closed)return;
+      for(const [key,entry] of cache){
+        if(!entry.id)continue;
+        if(bytes-diskBytes+entry.size>HOT)return;
+        warming=true;
+        readDisk(key,entry).then(data=>{
+          if(cache.get(key)!==entry || bytes-diskBytes+entry.size>HOT)return;
+          entry.data=data;
+          discard(entry.id);
+          entry.id=undefined;
+          diskBytes-=entry.size;
+        }).catch(()=>{}).finally(()=>{
+          warming=false;
+          if(!diskFailed)warm();
+        });
+        return;
+      }
     }
     function cancel() {
       pending?.controller.abort();
@@ -72,6 +135,9 @@ import { detect, progressive, tune, read } from '../adapters/media';
     }
     function reset() {
       cancel();
+      if(diskBytes)discard();
+      diskBytes=0;
+      diskFailed=false;
       cache.clear();
       samples.length = 0;
       blocked = null;
@@ -122,7 +188,7 @@ import { detect, progressive, tune, read } from '../adapters/media';
             if (!entry) { native(); return; }
             transferMs = entry.transferMs;
             // A loader may transfer and detach the result. Keep the cached bytes intact.
-            return entry.data.slice(0);
+            return entry.data ? entry.data.slice(0) : readDisk(key,entry).then(data=>data.slice(0));
           }).then(data => {
             if (!this.waiting || !data) return;
             this.waiting = null;
@@ -135,7 +201,7 @@ import { detect, progressive, tune, read } from '../adapters/media';
             hits++;
             callbacks.onProgress?.(stats, context, data, null);
             if (!this.cancelled) callbacks.onSuccess({ url, data, code: 200 }, stats, context, null);
-          }, () => { if (this.waiting) { remove(key); native(); } });
+          }, () => { if (this.waiting) native(); });
         }
         abort() {
           this.cancelled = true;
@@ -214,11 +280,31 @@ import { detect, progressive, tune, read } from '../adapters/media';
         if (bytes + size <= limit) {
           const now = performance.now();
           const transferMs = Math.max(1,now-started);
+          let id:number;
+          if(hybrid && !diskFailed && (diskBytes || bytes+size>HOT)){
+            id=++nextId;
+            const result=await transfer(id,data);
+            if(pending!==job || bytes+size>limit){
+              discard(id);
+              return;
+            }
+            if(!result.ok){
+              discard(id);
+              diskFailed=true;
+              id=undefined;
+            }
+          }
+          if(hybrid && diskFailed && !id && bytes-diskBytes+size>HOT){
+            blocked={key,size};
+            state='full';
+            return;
+          }
           if (now-lastSample > 15000) samples.length=0;
           samples.push({size,ms:transferMs,seconds:job.duration});
           if (samples.length>6) samples.shift();
           lastSample=now;
-          cache.set(key, {data, size, transferMs});
+          cache.set(key, id ? {id,size,transferMs} : {data,size,transferMs});
+          if(id)diskBytes+=size;
           bytes += size;
         } else {
           // Remember the exact requirement, so polling a full cache costs no traffic.
@@ -300,6 +386,8 @@ import { detect, progressive, tune, read } from '../adapters/media';
         cursor = end;
         extra = Math.max(0, cursor - edge);
       }
+      if(hybrid && !diskFailed && bytes-diskBytes>HOT)void moveTail();
+      warm();
       if (!next) { cancel(); return 'end'; }
       // Keep the loader attached: existing fragments remain playable on hold.
       if (held || window.navigator?.onLine === false || window.navigator?.connection?.saveData) {
@@ -314,7 +402,8 @@ import { detect, progressive, tune, read } from '../adapters/media';
         return 'wait';
       }
       if (blocked?.key !== key) blocked = null;
-      if (bytes + (blocked?.size ?? 1) > limit) return 'full';
+      const needed=blocked?.size ?? 1;
+      if (bytes+needed>limit || (hybrid && diskFailed && bytes-diskBytes+needed>HOT)) return 'full';
       blocked = null;
       if (Date.now() < retryAt) return 'retry';
       if (!pending) {
@@ -336,8 +425,19 @@ import { detect, progressive, tune, read } from '../adapters/media';
     const Loader = !legacy && typeof base === 'function' && base.prototype ? makeLoader() : null;
     return {
       hls, video,
-      set(value:Mode, limitMiB:number, pause:boolean) {
+      set(value:Mode, limitMiB:number, pause:boolean, useDisk=false) {
         if (typeof pause === 'boolean') held = pause;
+        if(hybrid!==useDisk){
+          cancel();
+          hybrid=useDisk;
+          diskFailed=false;
+          if(!hybrid && diskBytes){
+            discard();
+            for(const [key,entry] of cache)if(entry.id)cache.delete(key);
+            bytes-=diskBytes;
+            diskBytes=0;
+          }
+        }
         if (value !== mode) {
           reset();
           mode = value;
@@ -352,7 +452,8 @@ import { detect, progressive, tune, read } from '../adapters/media';
           step();
         }
         return { actual: Math.min(config.maxBufferLength, config.maxMaxBufferLength),
-          state: !Loader && mode === -1 ? 'limited' : state, extra, bytes, hits, held, bufferOnly: !Loader, restriction, ...metrics() };
+          state: !Loader && mode === -1 ? 'limited' : state, extra, bytes, diskBytes, diskFailed,
+          hits, held, bufferOnly: !Loader, restriction, ...metrics() };
       },
       close() {
         closed = true;
@@ -396,7 +497,7 @@ import { detect, progressive, tune, read } from '../adapters/media';
         else if (native) active ||= progressive(video);
         const cap = Number.isInteger(settings.budget) ?
           Math.min(limitMiB,Math.max(0,settings.budget)) : limitMiB;
-        if (active) result = active.set(mode, cap, settings.held);
+        if (active) result = active.set(mode, cap, settings.held, settings.hybrid===true);
       }
       result.engine = engine;
       result.reason = reason;

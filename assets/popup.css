@@ -42,6 +42,8 @@ button[aria-pressed=true],#connect{background:var(--fill);color:var(--on)}
 progress{display:block;height:4px;margin:4px 0 9px}
 progress::-webkit-progress-bar{background:var(--edge)}
 progress::-webkit-progress-value{background:var(--second);border-radius:6px}
+#metrics{height:1.5em;white-space:nowrap}
+#eta{min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right}
 #hits{margin-top:5px}
 #hold,#connect,#resetPrefs{display:block;width:100%;margin-top:13px}
 #hold{background:var(--wash);color:var(--accent)}
@@ -65,5 +67,14 @@ input[type=number]{width:92px;cursor:text}
 #always{background:var(--wash);color:var(--accent)}
 #disconnect{color:var(--sub);background:transparent;font-size:12px;padding:5px}
 #disconnect:hover{color:var(--danger);border-color:var(--edge)}
-#automatic{color:var(--accent);text-align:center;margin-top:12px}
+.universal #state{color:var(--sub);font-weight:500}
+.universal #meter h2,.universal #modeTitle{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.universal #time{display:block;margin-top:9px;font-weight:650}
+.universal nav{margin-top:15px}
+.universal #cache{margin-top:14px}
+.universal #connect{min-height:38px;font-weight:600}
+#playerHost{margin-top:6px;color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+#playerChoice{width:100%;max-width:100%;margin-top:10px}
+#linked button{display:block;width:100%;margin-top:7px;padding:7px;color:var(--sub);font-size:12px;overflow-wrap:anywhere}
+#linked button:hover{color:var(--danger);border-color:var(--edge)}
 button:disabled{opacity:.6;cursor:wait}

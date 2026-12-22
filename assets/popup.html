@@ -5,7 +5,7 @@
 <title>Впрок</title>
 <link rel="stylesheet" href="popup.css">
 </head>
-<body>
+<body class="universal">
 <header>
   <button class="icon" id="back" data-tip="back" hidden><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
   <svg id="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 6 6 6-6 6m8-12 6 6-6 6"/></svg>
@@ -15,7 +15,7 @@
 <small id="privateNote" data-t="private" hidden></small>
 <main id="home">
   <div class="line"><div id="source"><span id="site"></span><span id="engine"></span></div><span id="state"></span></div>
-  <section id="meter">
+  <section id="meter" hidden>
     <h2 data-t="ahead"></h2>
     <strong id="time">–:––</strong>
     <div id="split" aria-hidden="true"><i id="bufferBar"></i><i id="cacheBar"></i></div>
@@ -36,15 +36,16 @@
     <button id="hold" hidden aria-pressed="false"></button>
   </div>
   <p id="hint" role="status"></p>
+  <div id="playerHost" hidden></div>
+  <select id="playerChoice" data-tip="choosePlayer" hidden></select>
   <button id="connect" hidden></button>
-  <button id="always" data-t="always" hidden></button>
-  <small id="automatic" data-t="automatic" hidden></small>
-  <button id="disconnect" hidden></button>
 </main>
 <section id="settings" hidden>
   <label><span data-t="theme"></span><select id="theme"><option value="auto" data-t="system"></option><option value="light" data-t="light"></option><option value="dark" data-t="dark"></option></select></label>
   <label><span data-t="language"></span><select id="language"><option value="auto" data-t="browser"></option><option value="ru">Русский</option><option value="en">English</option></select></label>
   <div id="poolPrefs" hidden>
+    <label><span data-t="cacheStorage"></span><select id="cacheStorage"><option value="auto" data-t="hybrid"></option><option value="ram" data-t="ramOnly"></option></select></label>
+    <small id="storageHelp" data-t="storageHelp"></small>
     <label><span data-t="pool"></span><select id="pool"></select></label>
     <small data-t="poolInfo"></small>
   </div>
@@ -52,6 +53,9 @@
     <h2 id="domain"></h2>
     <label><span data-t="limitSite"></span><select id="limit"></select></label>
     <small id="ram" data-t="large" hidden></small>
+    <button id="always" data-t="always" hidden></button>
+    <div id="linked" hidden></div>
+    <button id="disconnect" hidden></button>
   </div>
   <button id="resetPrefs" hidden></button>
   <footer><a href="privacy.html" target="_blank" rel="noopener noreferrer" data-t="privacy"></a><small id="version"></small></footer>

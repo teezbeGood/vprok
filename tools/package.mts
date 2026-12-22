@@ -14,13 +14,13 @@ export type Target = {
   entries: string[];
   assets: string[];
 };
-const shared = ['core/player','core/session','core/settings','core/preferences','core/scheduler','core/monitor',
+const shared = ['core/player','core/session','core/settings','core/preferences','core/scheduler','core/monitor','core/update',
   'ui/i18n','ui/appearance','ui/popup'];
 const sharedAssets = ['icon16.png','icon32.png','icon48.png','icon128.png','popup.css'];
 const baseAssets = ['manifest.json','popup.html','privacy.html','_locales/en/messages.json','_locales/ru/messages.json'];
 export const universal: Target = {
   project:root, name:'vprok',folder:'universal',
-  entries:['universal/access','universal/bootstrap','universal/worker'],assets:[]
+  entries:['universal/access','universal/bootstrap','universal/disk','universal/embed','universal/worker'],assets:[]
 };
 
 export function policy(html:string) {
@@ -82,7 +82,7 @@ export function collect(target:Target): Files {
   assert.equal(manifest.version,version);
   assert.equal(manifest.manifest_version,3);
   if(project===root) {
-    assert.deepEqual(manifest.permissions,['storage','activeTab','scripting']);
+    assert.deepEqual(manifest.permissions,['storage','activeTab','scripting','alarms']);
     assert.deepEqual(manifest.optional_host_permissions,['https://*/*']);
     assert(!manifest.host_permissions && !manifest.content_scripts,'Universal access is opt-in');
   }
@@ -101,6 +101,16 @@ export function collect(target:Target): Files {
   const html=files['privacy.html'].toString();
   assert(html.includes(' · '+version+'</span>'),'Privacy version mismatch');
   assert.equal(policy(html),source(project,'PRIVACY.md').toString(),'Privacy policy out of sync');
+  // Fingerprint the unpatched package, then checksum the final runtime files.
+  // Identical builds have identical IDs, independent of paths and timestamps.
+  const checksums=()=>Object.fromEntries(Object.keys(files).sort().map(path=>
+    [path,createHash('sha256').update(files[path]).digest('hex')]));
+  const id=createHash('sha256').update(JSON.stringify(checksums())).digest('hex');
+  const update=files['update.js'].toString().replace('__VPROK_BUILD__',id)
+    .replace('__VPROK_EDITION__',target.name).replace('"__VPROK_NAME__"',()=>JSON.stringify(manifest.name));
+  new Script(update,{filename:'update.js'});
+  files['update.js']=Buffer.from(update);
+  add('build.json',Buffer.from(JSON.stringify({edition:target.name,version,id,files:checksums()})));
   return files;
 }
 
@@ -125,8 +135,9 @@ function write(folder:string,name:string,data:Uint8Array) {
 }
 export function unpack(folder:string,files:Files) {
   directory(folder);
-  for(const [name,bytes] of Object.entries(files)) if(name!=='manifest.json') write(folder,name,bytes);
+  for(const [name,bytes] of Object.entries(files)) if(name!=='manifest.json' && name!=='build.json') write(folder,name,bytes);
   write(folder,'manifest.json',files['manifest.json']);
+  write(folder,'build.json',files['build.json']);
 }
 export function build(target:Target) {
   const files=collect(target);

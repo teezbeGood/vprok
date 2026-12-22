@@ -14,6 +14,27 @@ var VprokPrefs = (() => {
   }
   function election(change:(enabled:boolean,id?:string,share?:number,disconnected?:boolean)=>void,signal?:AbortSignal) {
     let port:chrome.runtime.Port, last:string, sentAt=0, stopped=false;
+    let enabled=false, hybrid=false;
+    const outstanding=new Set<number>();
+    const lengthOf=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
+    // Use the elected document's extension port. Forward only bounded video
+    // blocks and numeric IDs. The page cannot choose a path, tab or origin.
+    document.addEventListener('vprok:disk',event=>{
+      if(!enabled || !hybrid || !port || stopped || chrome.extension?.inIncognitoContext)return;
+      const {op,id,seq,data}=event.detail||{};
+      if(!['put','get','clear','drop'].includes(op) || !Number.isSafeInteger(id) ||
+          !Number.isSafeInteger(seq))return;
+      try{
+        if(op==='put' || op==='get'){
+          if(seq<1 || outstanding.size>=4 || outstanding.has(seq))return;
+          // ArrayBuffers supplied by another JS world can have a different prototype.
+          const size=op==='put'?lengthOf.call(data):0;
+          if(op==='put' && (!size || size>16777216))return;
+          outstanding.add(seq);
+        }else if(seq!==0)return;
+        port.postMessage({disk:{op,id,seq,data:op==='put'?data:undefined}});
+      }catch{outstanding.delete(seq)}
+    },{signal});
     function close() {
       stopped=true;
       port?.disconnect();
@@ -25,8 +46,18 @@ var VprokPrefs = (() => {
       if(!port){
         try {
           port=chrome.runtime.connect({name:'vprok-player'});
-          port.onMessage.addListener(msg=>change(msg.enabled===true,msg.documentId,msg.budget));
+          port.onMessage.addListener(msg=>{
+            if(msg.disk){
+              if(!outstanding.delete(msg.seq))return;
+              document.dispatchEvent(new CustomEvent('vprok:disk-result',{detail:msg}));
+              return;
+            }
+            enabled=msg.enabled===true;
+            change(enabled,msg.documentId,msg.budget);
+          });
           port.onDisconnect.addListener(()=>{
+            outstanding.clear();
+            enabled=false;
             port=null;
             last=undefined;
             // Defer re-election to the next monitor tick. Immediate reconnects
@@ -36,6 +67,7 @@ var VprokPrefs = (() => {
         } catch { return; }
       }
       const message={score,...info};
+      hybrid=info.hybrid===true && !!score && !!info.limit;
       const state=JSON.stringify(message);
       if(last===state && (!score || Date.now()-sentAt<20000))return;
       last=state;

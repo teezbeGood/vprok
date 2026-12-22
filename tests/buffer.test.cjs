@@ -60,7 +60,7 @@ function setup(origin='https://watch.example', initial={target:0},customize=()=>
 }
 test('manifest paths exist and stay scoped',()=>{
  const m=JSON.parse(file('manifest.json'));
- assert.deepEqual(m.permissions,['storage','activeTab','scripting']);
+ assert.deepEqual(m.permissions,['storage','activeTab','scripting','alarms']);
  assert.equal(m.content_scripts,undefined);
  assert.equal(m.host_permissions,undefined);
  assert.deepEqual(m.optional_host_permissions,['https://*/*']);
@@ -121,13 +121,14 @@ async function openPopup(session, storage) {
  document.documentElement={dataset:{}};
  document.addEventListener=()=>{};
  document.querySelectorAll=selector=>selector==='nav button'?buttons:[];
- const context=vm.createContext({chrome,document,Option,URL,setInterval(){},window:{scrollTo(){}},
+ let refresh;
+ const context=vm.createContext({chrome,document,Option,URL,setInterval(fn){refresh=fn},window:{scrollTo(){}},
    matchMedia:()=>({matches:true,addEventListener(){}})});
  for(const [,src] of file('popup.html').matchAll(/<script src="([^"]+)"/g)){
    vm.runInContext(file(src),context);
  }
  await sleep();
- return {els,buttons};
+ return {els,buttons,refresh};
 }
 
 test('popup shows real player and cache times and hit counter',async()=>{
@@ -139,6 +140,97 @@ test('popup shows real player and cache times and hit counter',async()=>{
 });
 
 const MiB = 1024 * 1024;
+function hybridSession({fail=false,privateTab=false,ram=false,defer=false}={}){
+ const stored=new Map(),ops=[],pending=[];
+ const s=setup(undefined,{target:-1,limitMiB:256,hybrid:!ram},({env,out,doc,details})=>{
+   env.ArrayBuffer=ArrayBuffer;
+   env.chrome.extension={inIncognitoContext:privateTab};
+   out.testData=new ArrayBuffer(16*MiB);
+   new Uint8Array(out.testData)[0]=37;
+   details.fragments=Array.from({length:13},(_,sn)=>({sn,type:'main',start:sn*6,duration:6,url:'https://example.test/'+sn}));
+   doc.addEventListener('vprok:disk',({detail:{op,id,seq,data}})=>{
+     ops.push(op);
+     const reply=()=>{
+       if(op==='put'&&!fail)stored.set(id,data);
+       if(op==='clear')stored.clear();
+       if(op==='drop')stored.delete(id);
+       if(seq)doc.dispatchEvent(new CustomEvent('vprok:disk-result',{detail:{seq,ok:!fail,data:op==='get'?stored.get(id):undefined}}));
+     };
+     if(op==='put'&&defer)pending.push(reply);else reply();
+   });
+ });
+ return Object.assign(s,{stored,ops,pending});
+}
+test('hybrid queues keep a hot prefix, serve cold seeks and promote on consumption',async()=>{
+ const s=hybridSession();await sleep();
+ assert.equal(s.read().bytes,112*MiB);assert.equal(s.read().diskBytes,48*MiB);
+ assert.equal(s.stored.size,3);
+ let value;
+ s.load(12,{onSuccess:r=>value=new Uint8Array(r.data)[0]});await sleep();
+ assert.equal(value,37);assert.equal(s.network.length,0);
+ s.setRanges([[0,42]]);s.read();await sleep();
+ assert.equal(s.stored.size,2);assert.equal(s.read().diskBytes,32*MiB);
+ assert.equal(s.read().bytes,96*MiB);
+ const n=s.ops.length;s.load(10);await sleep();
+ assert.equal(s.ops.length,n);
+ s.set(0);await sleep();assert.equal(s.stored.size,0);
+});
+test('a missing cold block falls back to the player loader without reporting a cache hit',async()=>{
+ const s=hybridSession();await sleep();
+ s.stored.clear();
+ s.load(12);await sleep();
+ assert.equal(s.network.length,1);assert.equal(s.read().hits,0);
+ assert.equal(s.read().diskFailed,true);
+});
+test('held prefetch keeps disk files playable, a playlist replacement clears the old session',async()=>{
+ const s=hybridSession();await sleep();
+ s.reader({type:'holdBuffer',instance:s.read().instance,held:true},null,()=>{});
+ s.load(11);await sleep();
+ assert.equal(s.read().hits,1);assert.equal(s.stored.size,3);
+ s.details.fragments=s.details.fragments.map(f=>({...f,url:f.url+'-new'}));
+ assert.equal(s.read().bytes,0);assert.equal(s.stored.size,0);
+});
+test('the storage selector persists independently of the site and the meter shows the split',async()=>{
+ const s=hybridSession();await sleep();
+ const prefs={target:-1,limitMiB:1024};
+ const {els}=await openPopup(s,prefs);
+ assert.equal(els['#cacheStorage'].value,'auto');
+ assert.match(els['#space'].title,/В памяти 64 МиБ · на диске 48 МиБ/);
+ els['#cacheStorage'].value='ram';await els['#cacheStorage'].onchange();
+ assert.equal(prefs.cacheStorage,'ram');assert.equal(els['#ram'].hidden,false);
+ const again=await openPopup(s,prefs);
+ assert.equal(again.els['#cacheStorage'].value,'ram');
+ assert.match(again.els['#storageHelp'].textContent,/в оперативной памяти/);
+});
+test('private and RAM-only queues never touch disk',async()=>{
+ for(const options of [{privateTab:true},{ram:true}]){
+   const s=hybridSession(options);await sleep();
+   assert.equal(s.read().bytes,112*MiB);assert.equal(s.read().diskBytes,0);assert.deepEqual(s.ops,[]);
+ }
+});
+test('quota failure leaves a rolling RAM window without repeated requests',async()=>{
+ const s=hybridSession({fail:true});await sleep();
+ assert.equal(s.read().state,'full');assert.equal(s.read().diskFailed,true);
+ assert.equal(s.read().bytes,64*MiB);assert.equal(s.requests.length,5);
+ s.setRanges([[0,42]]);s.read();await sleep();
+ assert.equal(s.read().bytes,64*MiB);assert.equal(s.requests.length,6);
+ assert.equal(s.ops.filter(op=>op==='put').length,1);
+});
+test('a late write after disabling prefetch cannot resurrect a fragment',async()=>{
+ const s=hybridSession({defer:true});await sleep();
+ assert.equal(s.pending.length,1);s.set(0);await sleep();
+ s.pending[0]();await sleep();
+ assert.equal(s.read().bytes,0);assert.equal(s.stored.size,0);
+});
+test('switching to RAM immediately clears OPFS and preserves the hot prefix',async()=>{
+ const s=hybridSession();await sleep();
+ s.change({hybrid:{newValue:false}});await sleep();
+ assert.equal(s.stored.size,0);assert.equal(s.read().diskBytes,0);
+ assert.equal(s.read().bytes,112*MiB);assert.equal(s.requests.length,10);
+ s.change({hybrid:{newValue:true}});await sleep();
+ assert.equal(s.read().bytes,112*MiB);assert.equal(s.read().diskBytes,48*MiB);
+ assert.equal(s.requests.length,10);
+});
 function series(sizeMiB = 16) {
  const s = setup();
  s.testData = {byteLength:sizeMiB * MiB, slice:()=>new Uint8Array([42]).buffer};
@@ -198,7 +290,7 @@ test('old settings, invalid limits and toggling modes retain a sensible cap',asy
  assert.equal(s.read().bytes,512*MiB);
 });
 
-test('popup changes apply immediately, persist on reopen and suggest the next suitable limit',async()=>{
+test('popup changes apply immediately, persist on reopen and explain rolling eviction',async()=>{
  const s=series(3);await sleep();s.set(-1);await sleep();
  const storage={target:-1,limitMiB:2048};
  const {els,buttons}=await openPopup(s,storage);
@@ -209,7 +301,9 @@ test('popup changes apply immediately, persist on reopen and suggest the next su
  assert.equal(storage.limitMiB,256);
  assert.equal(s.read().bytes,255*MiB);
  assert.equal(els['#space'].title,'99 %');
- assert.match(els['#hint'].textContent,/1 ГиБ/);
+ assert.match(els['#eta'].textContent,/по мере просмотра/);
+ assert.equal(els['#metrics'].hidden,false);
+ assert.equal(els['#hint'].textContent,'');
  const again=await openPopup(s,storage);
  assert.equal(again.els['#limit'].value,'256');
  await buttons[0].onclick();assert.equal(els['#cache'].hidden,true);
@@ -558,11 +652,52 @@ test('forecast uses only uncovered duration and disappears on partial or stale m
  assert.equal(p['#eta'].textContent,'Осталось ≈ 1:40');
  assert.equal(p['#speed'].textContent,'6 КиБ/с');
  for(const patch of [{density:0},{rate:0},{remaining:null},{held:true},{state:'offline'},
-     {state:'end'},{state:'retry'},{state:'full'},{density:2*MiB}]){
+     {state:'end'},{state:'retry'},{density:2*MiB}]){
    assert.equal((await panel(patch))['#eta'].textContent,'');
  }
+ const full=await panel({state:'full'});
+ assert.match(full['#eta'].textContent,/по мере просмотра/);
+ assert.equal(full['#speed'].textContent,'');
  const capped=await panel({density:MiB});
- assert.match(capped['#hint'].textContent,/1 ГиБ/);
+ assert.equal(capped['#eta'].textContent,'');
+ assert.equal(capped['#hint'].textContent,'');
+});
+test('small bitrate fluctuations keep an ETA in one row and a single spike is filtered out',async()=>{
+ const report={engine:'Kodik',actual:120,extra:500,bytes:120*MiB,rate:MiB,
+   ahead:120,remaining:2220,state:'fetch',paused:true};
+ const {els,refresh}=await openPopup({read:()=>report},{target:-1});
+ for(const size of [510,516,511,514,800,510]){
+   report.density=(size-120)*MiB/1600;
+   await refresh();
+   assert.match(els['#eta'].textContent,/^Осталось ≈ 6:3[0-6]$/);
+   assert.equal(els['#metrics'].hidden,false);
+   assert.equal(els['#hint'].textContent,'');
+ }
+});
+test('ETA stops at the memory limit without suggesting a larger cache',async()=>{
+ const report={engine:'Kodik',actual:120,extra:24,bytes:24*MiB,rate:MiB,density:MiB,
+   ahead:36,remaining:660,state:'fetch',paused:true};
+ const {els,refresh}=await openPopup({read:()=>report},{target:-1});
+ const measure=async size=>{
+   report.density=(size-24)*MiB/600;
+   await refresh();
+   assert.equal(els['#metrics'].hidden,false);
+   assert.equal(els['#hint'].textContent,'');
+   return els['#eta'].textContent;
+ };
+ for(const n of [624,630,610,530,531,5000]) assert.equal(await measure(n),'Осталось ≈ 8:08');
+ report.instance='another';
+ assert.match(await measure(300),/^Осталось/);
+ for(const n of [610,615,620])await measure(n);
+ report.budget=256;
+ assert.equal(await measure(260),'Осталось ≈ 3:52');
+ report.state='wait';
+ assert.equal(await measure(260),'');
+ report.state='full';
+ assert.match(await measure(260),/общим лимитом/);
+ delete report.budget;
+ assert.match(await measure(516),/по мере просмотра/);
+ assert.match(await measure(5000),/по мере просмотра/);
 });
 test('no ETA until three completed segments and no stale speed after 15 seconds',async()=>{
  let now=0;
@@ -586,4 +721,37 @@ test('locales, themes and cache limit reflect changes in the same popup',async()
  assert.equal(els['#modeTitle'].textContent,'Сколько загружать вперёд');
  els['#theme'].value='dark';await els['#theme'].onchange();
  assert.equal(storage.theme,'dark');assert.equal(storage.language,'ru');
+});
+
+test('revoking an embed restores the correct player and clears only its cache',async()=>{
+  const s=setup('https://watch.example',{target:-1},({env})=>{
+    env.location.origin='https://kodikplayer.com';
+    env.chrome.runtime.id='test-id';
+    env.URL=URL;
+  });
+  await sleep();
+  assert(s.read().bytes>0);
+  const disconnect=parent=>s.reader({type:'vprokDisconnect',parent,frame:'https://kodikplayer.com'},{id:'test-id'},()=>{});
+  disconnect('https://other.example');
+  assert(s.read().bytes>0);
+  disconnect('https://watch.example');
+  assert.equal(s.config.maxBufferLength,30);
+  assert.equal(s.config.fLoader,undefined);
+});
+test('updates wait for playback, retained cache and temporary player connections',async()=>{
+  const s=setup(undefined,{target:-1},({env})=>{env.chrome.runtime.id='id'});
+  await sleep();
+  function busy(temporary=false){
+    let reply;
+    s.reader({type:'vprokBusy',temporary},{id:'id'},r=>reply=r);
+    return reply;
+  }
+  assert.equal(busy(),true);
+  s.set(120);await sleep();
+  assert.equal(busy(),undefined);
+  assert.equal(busy(true),true);
+  s.video.paused=false;
+  assert.equal(busy(),true);
+  s.video.ended=true;
+  assert.equal(busy(),undefined);
 });

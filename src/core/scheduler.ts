@@ -47,6 +47,7 @@
       changes.push({port,c,delta:c.budget-(c.previous||0)});
     }
     for (const {port,c} of changes.sort((a,b)=>a.delta-b.delta)) {
+      if(!c.enabled || !c.budget)c.release?.();
       c.sent = c.enabled;
       c.previous = c.budget;
       try { port.postMessage({enabled:c.enabled,documentId:port.sender.documentId,budget:c.budget}); } catch {}
@@ -70,24 +71,52 @@
   );
   chrome.runtime.onConnect?.addListener(port=>{
     const sender = port.sender;
-    if (port.name!=='vprok-player' || !sender?.tab || sender.id!==chrome.runtime.id ||
-        !canMonitor(sender)) return;
+    if (port.name!=='vprok-player' || !sender?.tab || sender.id!==chrome.runtime.id) return;
+    const access:boolean|Promise<boolean>=canMonitor(sender);
+    if (!access) return;
+    let allowed=access===true;
     const id = sender.tab.id;
     const group = groups.get(id) || new Map();
     groups.set(id,group);
     const c:Candidate = {score:0,weight:1,limit:0,used:0};
-    group.set(port,c);
-    port.onMessage.addListener(({score,limit,used,foreground,playing,idle}:Vote)=>{
+    // Listen immediately so the first vote survives the asynchronous pair check.
+    if (allowed) group.set(port,c);
+    let closed=false;
+    if (!allowed) Promise.resolve(access).then(ok=>{
+      if (closed) return;
+      if (!ok) { port.disconnect(); return; }
+      allowed=true;
+      const current=groups.get(id) || group;
+      current.set(port,c);
+      groups.set(id,current);
+      elect();
+    }).catch(()=>{if (!closed) port.disconnect();});
+    let store:ReturnType<typeof VprokDisk>,hybrid=false;
+    c.release=()=>{store?.close();store=null;};
+    port.onMessage.addListener((msg:Vote & {disk?:DiskRequest})=>{
+      if(msg.disk){
+        if(!allowed || !hybrid || !c.enabled || closed || !c.budget || sender.tab.incognito ||
+          typeof VprokDisk!=='function')return;
+        store??=VprokDisk(port,c);
+        store.request(msg.disk);
+        return;
+      }
+      const {score,limit,used,foreground,playing,idle}=msg;
+      hybrid=msg.hybrid===true && !!score && !!limit;
+      if(!hybrid)c.release();
       c.score = Number.isFinite(score) ? score : 0;
       c.weight = 1 + Number(playing===true) + 2*Number(foreground===true);
       c.limit = [256,512,1024,2048,4096].includes(limit) ? limit : 0;
       c.used = Number.isInteger(used) ? Math.min(c.limit,Math.max(0,used)) : 0;
       if (idle) c.limit = c.used;
-      elect();
+      if (allowed) elect();
     });
     port.onDisconnect.addListener(()=>{
-      group.delete(port);
-      if (!group.size) groups.delete(id);
+      closed=true;
+      store?.close();
+      const current=groups.get(id);
+      current?.delete(port);
+      if (!current?.size) groups.delete(id);
       elect();
     });
   });

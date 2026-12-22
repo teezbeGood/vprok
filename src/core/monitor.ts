@@ -17,6 +17,7 @@
   },session?.signal);
   let settings = VprokSettings.defaults, report:BufferReport = {actual:-1}, timer:number, held:boolean, initialized = false;
   let selected:HTMLVideoElement, announced = false, cached = false, hit = false;
+  let diskActive=false, failed=false;
 
   document.addEventListener('vprok:result', ({ detail }) => {
     if (typeof detail !== 'string' || detail.length > 512) return;
@@ -33,6 +34,8 @@
         reason: ['live','protected','embedded','unknown'].includes(r.reason) ? r.reason : undefined,
         extra: Number.isFinite(r.extra) ? r.extra : 0,
         bytes: Number.isFinite(r.bytes) ? r.bytes : 0,
+        diskBytes: Number.isFinite(r.diskBytes) && r.diskBytes>0 ? r.diskBytes : 0,
+        diskFailed: r.diskFailed===true,
         hits: Number.isFinite(r.hits) ? r.hits : 0
       };
     } catch {}
@@ -58,7 +61,7 @@
   }
 
   function update() {
-    if (!initialized || session?.signal.aborted) return;
+    if (!initialized || session && !session.current()) return;
     const videos = findVideos();
     const video = kodik ? document.querySelector<HTMLVideoElement>('video.fp-engine.hlsjs-engine') :
       videos.filter(v => v.getClientRects().length && !v.ended && !v.error)
@@ -69,6 +72,7 @@
     if (selected !== video) {
       selected = video;
       announced = cached = hit = false;
+      diskActive=failed=false;
     }
     const visible = video && video.getClientRects().length && window.innerWidth !== 0;
     const area = Math.min(1e8, (video?.clientWidth || 1)*(video?.clientHeight || 1));
@@ -76,6 +80,7 @@
       !['HTML5','Shaka','dash.js','MP4','M4V','WebM','Ogg'].includes(report.engine);
     rank(visible && settings.target ? (video.paused ? 1 : 2)*1e8 + area : 0, {
       limit:continuous ? settings.limitMiB : 0,
+      hybrid:settings.hybrid,
       used:Math.ceil(Math.max(0,report.bytes||0)/1048576),
       foreground:!document.hidden, playing:!!video && !video.paused,
       idle:held===true || report.state==='end' || report.state==='limited'
@@ -101,6 +106,14 @@
       hit = true;
       console.info('[Впрок] Плеер получил фрагмент из кеша');
     }
+    if(!diskActive && report.diskBytes>0){
+      diskActive=true;
+      console.info('[Впрок] Первый фрагмент на диске');
+    }
+    if(!failed && report.diskFailed){
+      failed=true;
+      console.info('[Впрок] Диск недоступен, подкачка в памяти');
+    }
     return video;
   }
 
@@ -116,8 +129,18 @@
 
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (session?.signal.aborted) return;
+    if (msg?.type==='vprokBusy' && sender?.id===chrome.runtime.id) {
+      // Silent idle frames must not race a playing iframe to answer the tab.
+      const retained=report.bytes>0 || report.state==='fetch' || (msg.temporary && settings.target!==0);
+      if (findVideos().some(v=>!v.ended && !v.error &&
+          ((v===selected && retained) || (!v.paused && v.getClientRects().length)))) reply(true);
+      return;
+    }
     if (msg?.type==='vprokDisconnect' && sender?.id===chrome.runtime.id) {
-      if (msg.hostname && (location.hostname!==msg.hostname || chrome.extension?.inIncognitoContext)) return;
+      if ((msg.hostname || msg.parent) && chrome.extension?.inIncognitoContext) return;
+      if (msg.hostname && new URL(origin).hostname!==msg.hostname) return;
+      if (msg.parent && (origin!==msg.parent || location.origin!==msg.frame)) return;
+      revision++;
       select({});
       session?.stop();
       reply(true);
@@ -143,6 +166,7 @@
     if (session?.signal.aborted) return;
     initialized = true;
     settings = VprokSettings.normalize(next);
+    settings.hybrid=next.hybrid===true && !chrome.extension?.inIncognitoContext;
     if (settings.target !== -1) held = false;
     clearInterval(timer);
     if (settings.target || selected) update();
