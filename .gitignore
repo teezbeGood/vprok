@@ -1,0 +1,8 @@
+.DS_Store
+*.zip
+
+/dist/
+/extension/
+node_modules/
+*.tsbuildinfo
+__pycache__/

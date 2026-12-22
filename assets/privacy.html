@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Впрок · Конфиденциальность</title>
+<style>
+:root{color-scheme:dark;background:#131722;color:#f5f6fa;font:17px/1.58 system-ui,sans-serif}
+body{margin:auto;max-width:680px;padding:clamp(18px,5vw,54px) 22px}
+header{color:#8ee1cb;font-weight:650}h1{font-size:clamp(24px,5vw,38px);line-height:1.2}
+h2{font-size:21px;margin-top:32px}p{color:#c6ccda}b{color:#fff}
+html[data-theme=light]{color-scheme:light;background:#fafbfd;color:#122633}
+html[data-theme=light] header{color:#076851}
+html[data-theme=light] p,html[data-theme=light] b{color:#314760}
+header{display:flex;justify-content:space-between;align-items:center}
+select{padding:6px 10px;border-radius:8px}
+html[lang=ru] [lang=en],html[lang=en] [lang=ru]{display:none}
+</style>
+<header><span><span data-t="brand">Впрок</span> · 2.0.0</span>
+<select id="language" data-tip="language"><option value="ru">Русский</option><option value="en">English</option></select></header>
+<main lang="ru">
+<h1>Политика конфиденциальности</h1>
+<p>«Впрок» работает локально без регистрации и аналитики. Расширение не записывает историю просмотров и не передаёт видео или настройки разработчику.</p>
+<h2>Доступ к сайтам</h2>
+<p>При установке постоянного доступа к сайтам нет. «Подключить один раз» ищет видео в текущем документе и доступных фреймах того же источника до перезагрузки. «Всегда на этом сайте» запрашивает разрешение Chrome для выбранного HTTPS-хоста на всех портах. Chrome сохраняет разрешение и правило автоподключения. «Отключить на сайте» убирает правило и запрашивает отзыв разрешения.</p>
+<h2>Видео и сеть</h2>
+<p>Для подкачки расширение использует адреса из плейлиста. Серверы видео получают обычные запросы с IP-адресом и адресом фрагмента. Сайт может видеть изменения буфера. Подкачка расходует трафик даже на паузе. Фрагменты запрашиваются без HTTP-кеширования и остаются в памяти страницы до очистки или перезагрузки. Расширение не создаёт видеофайлов. Сам браузер и сайт могут кешировать данные отдельно.</p>
+<h2>Настройки</h2>
+<p>Язык, тема, общий лимит кеша и настройки сайтов хранятся локально без синхронизации. Ключ настроек сайта содержит протокол, хост и порт без пути и параметров. Сброс настроек сайтов удаляет режимы и лимиты сайтов. Разрешения отключаются отдельно. В инкогнито доступно только разовое подключение. Изменения настроек вкладки хранятся в памяти сессии до закрытия вкладки или перезапуска расширения.</p>
+</main>
+<main lang="en">
+<h1>Privacy policy</h1>
+<p>Vprok works locally without accounts or analytics. It keeps no watch history and sends no video or preferences to the developer.</p>
+<h2>Site access</h2>
+<p>Installation grants no permanent site access. Connect once looks for videos on the current page and in accessible same-origin frames until reload. Always on this site requests access to this HTTPS host on all ports. Chrome saves the permission and automatic connection rule. Disable on this site removes the rule and requests permission revocation.</p>
+<h2>Video and network</h2>
+<p>Prefetching uses playlist URLs. Video servers receive normal requests with your IP address and the segment URL. The site may observe buffer changes. Prefetching uses bandwidth even while paused. Extra segments are requested without HTTP caching and kept in page memory until cleared or reloaded. Vprok creates no video files. The browser and site may cache data separately.</p>
+<h2>Settings</h2>
+<p>Language, theme, shared cache limit and site settings are stored locally without sync. Site keys contain the scheme, host and port without paths or parameters. Reset site settings removes site modes and limits. Revoke permissions separately. In incognito only manual connection is available. Tab preferences are kept in session memory until the tab closes or the extension restarts.</p>
+</main>
+<script src="i18n.js"></script>
+<script src="appearance.js"></script>
+</html>
