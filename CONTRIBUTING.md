@@ -11,6 +11,12 @@ Use Node.js 22.18 or newer with npm. Install the pinned dependencies with `npm c
 | `npm run check` | Type-check, build and run all tests |
 | `npm run privacy` | Regenerate PRIVACY.md from the local bilingual page |
 
+## Reporting a problem or proposing work
+
+Search existing issues first. Choose a [bug report, feature request or development task](https://github.com/teezbeGood/vprok/issues/new/choose). For bugs, give a minimal reproduction and separate observations from a suspected cause. For larger UI or behavior changes, discussing the goal first can save rework. A linked issue is optional.
+
+The development task form also works as an agent brief. Specify what should stay unchanged and how to verify the result. Review agent output before submitting it. Follow [AGENTS.md](AGENTS.md) for evidence and attribution. The [PR template](.github/pull_request_template.md) reserves the first section for human comments.
+
 ## Contributing a change
 
 1. Start a focused branch from the latest `main`. If you do not have write access, fork the repository and push the branch to your fork.
