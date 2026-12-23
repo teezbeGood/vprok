@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a change to playback, settings or the interface.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What are you trying to do and where does the current workflow fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Desired behavior
+      description: Describe an example and how you would tell the change works.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs
+      description: Mention workarounds or constraints such as data usage, memory or privacy.

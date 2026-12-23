@@ -1,0 +1,22 @@
+name: Development task
+description: Scope work for a contributor or a coding agent.
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: Goal and scope
+      description: What should change, why, and which files or components are involved?
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Boundaries
+      description: What must stay unchanged? Mention any compatibility, permissions or data-handling concerns.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List observable results, relevant tests and any Chrome checks the reviewer can repeat.
+    validations:
+      required: true
