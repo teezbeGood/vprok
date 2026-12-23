@@ -76,7 +76,7 @@ test('on pause prefetch through end and read cached data through the loader',asy
  assert.equal(s.requests.length,5);assert.equal(s.read().extra,30);assert.equal(s.read().state,'end');
  let value; s.load(6,{onSuccess:r=>value=new Uint8Array(r.data)[0]});await sleep();
  assert.equal(value,42);assert.equal(s.read().hits,1);assert.equal(s.network.length,0);
- s.setRanges([[0,42]]);assert.equal(s.read().extra,24);assert.equal(s.read().bytes,8);
+ s.setRanges([[0,42]]);assert.equal(s.read().extra,24);assert.equal(s.read().bytes,10);
  s.load(2);assert.equal(s.network.length,1);
  s.set(0);await sleep();assert.equal(s.config.fLoader,undefined);
 });
@@ -86,7 +86,7 @@ test('weak network: priority to playback and fallback on errors',async()=>{
  s.load(6);assert.equal(s.network.length,1);assert.equal(s.requests.length,1);
 });
 test('seek, quality switch, abort and cleanup',async()=>{
- const s=setup();await sleep();s.set(-1);await sleep();s.video.paused=false;s.video.currentTime=49;s.setRanges([[48,54]]);assert.equal(s.read().bytes,4);assert.equal(s.read().extra,12);
+ const s=setup();await sleep();s.set(-1);await sleep();s.video.paused=false;s.video.currentTime=49;s.setRanges([[48,54]]);assert.equal(s.read().bytes,10);assert.equal(s.read().extra,12);
  s.video.currentTime=1;s.setRanges([[0,36]]);s.read();await sleep();
  let aborted=false;const l=s.load(6,{onAbort:()=>aborted=true,onSuccess:()=>assert.fail()});l.abort();await sleep();assert(aborted);
  s.details.fragments=s.details.fragments.map(f=>({...f,url:f.url+'-new'}));s.hold=true;assert.equal(s.read().bytes,0);
@@ -169,8 +169,8 @@ test('hybrid queues keep a hot prefix, serve cold seeks and promote on consumpti
  s.load(12,{onSuccess:r=>value=new Uint8Array(r.data)[0]});await sleep();
  assert.equal(value,37);assert.equal(s.network.length,0);
  s.setRanges([[0,42]]);s.read();await sleep();
- assert.equal(s.stored.size,2);assert.equal(s.read().diskBytes,32*MiB);
- assert.equal(s.read().bytes,96*MiB);
+ assert.equal(s.stored.size,3);assert.equal(s.read().diskBytes,48*MiB);
+ assert.equal(s.read().bytes,112*MiB);
  const n=s.ops.length;s.load(10);await sleep();
  assert.equal(s.ops.length,n);
  s.set(0);await sleep();assert.equal(s.stored.size,0);
@@ -195,7 +195,7 @@ test('the storage selector persists independently of the site and the meter show
  const prefs={target:-1,limitMiB:1024};
  const {els}=await openPopup(s,prefs);
  assert.equal(els['#cacheStorage'].value,'auto');
- assert.match(els['#space'].title,/В памяти 64 МиБ · на диске 48 МиБ/);
+ assert.equal(els['#space'].title,'Вперёд 1:17\nНазад 0:01\nВ памяти 64 МиБ\nНа диске 48 МиБ');
  els['#cacheStorage'].value='ram';await els['#cacheStorage'].onchange();
  assert.equal(prefs.cacheStorage,'ram');assert.equal(els['#ram'].hidden,false);
  const again=await openPopup(s,prefs);
@@ -230,6 +230,16 @@ test('switching to RAM immediately clears OPFS and preserves the hot prefix',asy
  s.change({hybrid:{newValue:true}});await sleep();
  assert.equal(s.read().bytes,112*MiB);assert.equal(s.read().diskBytes,48*MiB);
  assert.equal(s.requests.length,10);
+});
+test('failed migration from RAM-only respects the hybrid fallback ceiling',async()=>{
+ const s=hybridSession({ram:true,fail:true});await sleep();
+ assert.equal(s.read().bytes,112*MiB);
+ s.change({hybrid:{newValue:true}});await sleep();
+ assert.equal(s.read().diskFailed,true);
+ assert.equal(s.read().bytes,64*MiB);
+ assert.equal(s.read().state,'full');
+ s.load(6);await sleep();
+ assert.equal(s.read().hits,1);assert.deepEqual(s.network,[]);
 });
 function series(sizeMiB = 16) {
  const s = setup();
@@ -300,7 +310,7 @@ test('popup changes apply immediately, persist on reopen and explain rolling evi
  select.value='256';await select.onchange();await sleep();
  assert.equal(storage.limitMiB,256);
  assert.equal(s.read().bytes,255*MiB);
- assert.equal(els['#space'].title,'99 %');
+ assert.equal(els['#space'].title,'Вперёд 9:05\nНазад 0:01\nВ памяти 255 МиБ\nНа диске 0 МиБ');
  assert.match(els['#eta'].textContent,/по мере просмотра/);
  assert.equal(els['#metrics'].hidden,false);
  assert.equal(els['#hint'].textContent,'');
@@ -754,4 +764,83 @@ test('updates wait for playback, retained cache and temporary player connections
   assert.equal(busy(),true);
   s.video.ended=true;
   assert.equal(busy(),undefined);
+});
+
+
+test('rewind and skip keep both hot and cold segments with no duplicate requests',async()=>{
+ for(const ram of [false,true]){
+   const s=hybridSession({ram});await sleep();
+   const initial=s.requests.slice();
+   assert.equal(initial.length,7);
+   s.video.currentTime=67;s.setRanges([[66,72]]);
+   assert.equal(s.read().behind,31);assert.equal(s.read().extra,6);
+   await sleep();
+   s.details.fragments=s.details.fragments.map(f=>({...f}));
+   s.video.currentTime=1;s.setRanges([[0,36]]);
+   assert.equal(s.read().extra,42);
+   for(let i=6;i<=12;i++){
+     let bytes;
+     s.load(i,{onSuccess:({data})=>bytes=new Uint8Array(data)});
+     await sleep();assert.equal(bytes[0],37);
+   }
+   assert.equal(s.read().hits,7);assert.deepEqual(s.network,[]);
+   assert.deepEqual(s.requests,initial);
+   assert.equal(s.read().bytes,112*MiB);
+   s.set(0);await sleep();assert.equal(s.stored.size,0);
+ }
+});
+
+test('foreground copies survive detachment, but an uncached gap ends rewind coverage',async()=>{
+ const s=setup(undefined,{target:-1});await sleep();
+ s.load(4,{onSuccess:({data})=>structuredClone(data,{transfer:[data]})});
+ s.video.currentTime=50;s.setRanges([[48,54]]);
+ assert.equal(s.read().behind,14);
+ s.load(5);await sleep();
+ assert.equal(s.read().behind,26);
+ s.setRanges([[0,24],[48,54]]);
+ assert.equal(s.read().behind,50);
+ s.video.currentTime=25;s.setRanges([[24,30]]);
+ s.read();await sleep();
+ let value;
+ s.load(4,{onSuccess:({data})=>value=new Uint8Array(data)[0]});await sleep();
+ assert.equal(value,77);assert.equal(s.network.length,2);
+ assert.equal(s.requests.length,5);assert.equal(s.read().extra,36);
+});
+
+test('same URL and sequence on another level cannot serve old bytes, even before polling',async()=>{
+ const s=setup(undefined,{target:-1});await sleep();
+ s.details.fragments=s.details.fragments.map(f=>({...f,level:1}));
+ let value;
+ s.load(6,{onSuccess:({data})=>value=new Uint8Array(data)[0]});await sleep();
+ assert.equal(value,77);assert.equal(s.network.length,1);assert.equal(s.read().hits,0);
+ assert.equal(s.requests.filter(url=>url.endsWith('/6')).length,1);
+});
+
+test('full caches evict the oldest history before forward data, even across seeks',async()=>{
+ const s=series();await sleep();s.limit(256);s.set(-1);await sleep();
+ s.video.currentTime=55;s.setRanges([[54,60]]);
+ s.read();await sleep();
+ assert.equal(s.read().bytes,256*MiB);assert.equal(s.requests.length,20);
+ assert.equal(s.read().extra,96);
+ s.load(10);s.load(25);await sleep();assert.deepEqual(s.network,[]);
+ s.video.currentTime=37;s.setRanges([[36,42]]);
+ s.read();await sleep();
+ assert.equal(s.read().extra,96);assert.equal(s.read().bytes,256*MiB);
+ assert.deepEqual(s.requests.slice(20),[7,8,9].map(i=>'https://example.test/'+i));
+ s.load(7);s.load(10);s.load(22);await sleep();assert.deepEqual(s.network,[]);
+ s.load(6);assert.equal(s.network.length,1);
+});
+
+test('a late native response from an old playlist cannot refill the cache',async()=>{
+ let complete;
+ const s=setup(undefined,{target:-1},({config})=>{
+   config.loader=class extends config.loader{
+     load(ctx,opts,cb){complete=()=>super.load(ctx,opts,cb)}
+   };
+ });
+ await sleep();s.load(2);
+ s.details.fragments=s.details.fragments.map(f=>({...f,url:f.url+'?new'}));
+ s.read();complete();await sleep();
+ assert.equal(s.read().bytes,0);
+ await sleep();assert.equal(s.read().bytes,10);
 });

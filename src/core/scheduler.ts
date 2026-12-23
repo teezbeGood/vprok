@@ -109,6 +109,8 @@
       c.limit = [256,512,1024,2048,4096].includes(limit) ? limit : 0;
       c.used = Number.isInteger(used) ? Math.min(c.limit,Math.max(0,used)) : 0;
       if (idle) c.limit = c.used;
+      // History can yield to another tab. Keep the entire queue when there is room.
+      if(Number.isInteger(msg.reclaimable) && msg.reclaimable>0)c.used=Math.max(0,c.used-msg.reclaimable);
       if (allowed) elect();
     });
     port.onDisconnect.addListener(()=>{

@@ -345,3 +345,13 @@ test('after update, restore saved rules and reconnect only permitted documents w
   assert.equal(w.rules.size,1);assert.equal(injected.length,1);
   assert.equal(w.local.savedAccess.length,1);
 });
+
+test('rewind history only yields space to competing tabs within the pool',async()=>{
+  const w=worker();await flush();
+  const a=player(w,1),b=player(w,2);
+  a.vote({idle:true,used:1024,reclaimable:768});
+  assert.equal(a.current.budget,1024);
+  b.vote({foreground:true,playing:true,used:512});
+  assert(a.current.budget>=256 && b.current.budget>=512);
+  assert.equal(a.current.budget+b.current.budget,1024);
+});

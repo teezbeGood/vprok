@@ -14,7 +14,7 @@
 
 Для подкачки расширение использует адреса из плейлиста. Серверы видео получают обычные запросы с IP-адресом и адресом фрагмента. Сайт может видеть изменения буфера. Подкачка расходует трафик даже на паузе. Фрагменты запрашиваются без HTTP-кеширования. В режиме «До конца» по умолчанию ближайшие фрагменты хранятся в оперативной памяти, дальние могут временно записываться в закрытое хранилище расширения (OPFS) в профиле браузера. В именах файлов нет адресов, названий видео или сайтов. Данные фрагментов передаются между плеером и расширением в пределах документа.
 
-По мере просмотра фрагменты удаляются из очереди. При закрытии или перезагрузке страницы, отключении режима или переходе на «Только память» расширение очищает дисковую очередь. Если очистка прервана, остатки могут сохраниться на диске до следующего запуска расширения. В инкогнито и при выборе «Только память» расширение не записывает видео на диск. Сам браузер и сайт могут кешировать данные отдельно.
+Загруженные фрагменты сохраняются для перемотки назад в пределах лимита кеша. Когда нужно место, первыми удаляются самые ранние фрагменты за текущей позицией. При закрытии или перезагрузке страницы, отключении режима или переходе на «Только память» расширение очищает дисковую очередь. Если очистка прервана, остатки могут сохраниться на диске до следующего запуска расширения. В инкогнито и при выборе «Только память» расширение не записывает видео на диск. Сам браузер и сайт могут кешировать данные отдельно.
 
 ## Настройки
 
@@ -38,7 +38,7 @@ Connect player requests access to the site and the selected HTTPS player host. C
 
 Prefetching uses playlist URLs. Video servers receive normal requests with your IP address and the segment URL. The site may observe buffer changes. Prefetching uses bandwidth even while paused. Extra segments are requested without HTTP caching. By default, To end keeps nearby segments in RAM and may temporarily write later segments to the extension’s private storage (OPFS) in the browser profile. File names contain no URLs, video titles or site names. The player and extension exchange segment data within the document.
 
-Segments leave the queue as playback advances. Closing or reloading the page, leaving To end or switching to RAM only clears the disk queue. Interrupted cleanup may leave data on disk until the extension next starts. In incognito and RAM only mode the extension never writes video to disk. The browser and site may cache data separately.
+Downloaded segments remain available for rewinding within the cache limit. When space is needed, the oldest segments behind the playhead are removed first. Closing or reloading the page, leaving To end or switching to RAM only clears the disk queue. Interrupted cleanup may leave data on disk until the extension next starts. In incognito and RAM only mode the extension never writes video to disk. The browser and site may cache data separately.
 
 ## Settings
 

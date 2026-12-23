@@ -4,7 +4,7 @@ interface BufferSettings { target: Mode; limitMiB: number; hybrid?:boolean }
 interface DiskRequest { op:'put'|'get'|'drop'|'clear'; id:number; seq:number; data?:ArrayBuffer }
 interface DiskReply { seq:number; ok:boolean; data?:ArrayBuffer }
 interface BufferReport {
-  actual: number; state?: string; engine?: string; extra?: number; ahead?: number;
+  actual: number; state?: string; engine?: string; extra?: number; ahead?: number; behind?:number; reclaimable?:number;
   held?: boolean; bytes?: number; rate?: number; density?: number; budget?: number;
   hits?: number; bufferOnly?: boolean; restriction?: string; reason?: string;
   diskBytes?:number; diskFailed?:boolean;
@@ -30,7 +30,7 @@ declare var vprokSession: {
 } | undefined;
 declare var vprokMonitor: boolean;
 declare function importScripts(...scripts: string[]): void;
-interface Vote {score: number; limit: number; used: number; playing: boolean; foreground: boolean; idle: boolean; hybrid?:boolean}
+interface Vote {score: number; limit: number; used: number; reclaimable?:number; playing: boolean; foreground: boolean; idle: boolean; hybrid?:boolean}
 interface Candidate { score: number; weight: number; limit: number; used: number; enabled?: boolean; budget?: number; previous?: number; sent?: boolean; release?:()=>void }
 interface Navigator { connection?: {saveData?:boolean} }
 interface DocumentEventMap {

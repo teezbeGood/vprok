@@ -41,7 +41,7 @@ function estimate(data:BufferReport,capacity:number,seconds:number,density:numbe
   const sorted=[...samples].sort((a,b)=>a-b);
   const typical=sorted.length===3?sorted[1]:density;
   // An ETA ends at the first boundary reached, even on very long videos.
-  return Math.min(seconds*typical,Math.max(0,capacity*MiB-data.bytes));
+  return Math.min(seconds*typical,Math.max(0,capacity*MiB-data.bytes+(data.reclaimable||0)));
 }
 
 function forecast(data:BufferReport,capacity:number){
@@ -77,11 +77,11 @@ function showUsage(data:BufferReport) {
   const cap=data.diskFailed?Math.min(allocated,64+Math.ceil(data.diskBytes/MiB)):allocated;
   space.max=Math.max(1,cap);
   space.value=bytes/MiB;
-  space.title=Math.floor(100*space.value/space.max)+' %';
-  if(data.diskBytes>0){
-    const mib=(n:number)=>Math.ceil(Math.max(0,n)/MiB)+' '+t('mb');
-    space.title+=' · '+t('inMemory',mib(bytes-data.diskBytes),mib(data.diskBytes));
-  }
+  const mib=(n:number)=>Math.ceil(Math.max(0,n)/MiB)+' '+t('mb');
+  const disk=data.diskBytes||0;
+  space.title=t('cacheDetails',format((data.ahead||0)+(data.extra||0)),
+    format(data.behind||0),mib(bytes-disk),mib(disk));
+  space.setAttribute('aria-valuetext',space.title);
   byId('used').textContent=cap ? Math.ceil(bytes/MiB)+' / '+cap+' '+t('mb') : t('noSpace');
   const state=data.held && !hold.hidden?'held':data.state;
   const {speed,message}=forecast(data,cap);

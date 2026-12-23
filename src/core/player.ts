@@ -21,18 +21,17 @@ import { discard, transfer } from './spill';
       !f.encrypted && !f.byteRange?.length && f.url?.startsWith('https://');
   }
 
-  // URLs can recur within a playlist. Sequence and URL must match on both sides.
-  const segmentKey = (frag:Fragment) => frag.sn + '\n' + frag.url;
+  // Shared URLs can recur within a playlist and across quality levels.
+  const segmentKey = (frag:Fragment) => [frag.level,frag.sn,frag.url].join('\n');
 
   function start(hls:HlsInstance, video:HTMLVideoElement) {
     const config = hls.config;
     const base = config.fLoader || config.loader;
     const original = { fLoader: config.fLoader, maxBufferLength: config.maxBufferLength,
       maxMaxBufferLength: config.maxMaxBufferLength };
-    // Map order follows the playlist. Keep the nearest segments when shrinking.
-    type Entry={size:number;data?:ArrayBuffer;id?:number;transferMs:number;reading?:Promise<ArrayBuffer>};
+    type Entry={start:number;end:number;size:number;data?:ArrayBuffer;id?:number;transferMs:number;reading?:Promise<ArrayBuffer>};
     const cache = new Map<string,Entry>();
-    let diskBytes=0, hybrid=false, diskFailed=false, warming=false, moving=false;
+    let diskBytes=0, hybrid=false, diskFailed=false, moving=false;
     let limit = 0, blocked:{key:string; size:number} = null, held = false, refused:string, first = 0, ordered = false;
     const busy = new Set();
     // Recent successful transfers only. Reading the queue size would also count
@@ -54,7 +53,7 @@ import { discard, transfer } from './spill';
       return {rate:Math.round(size*1000/ms),
         density:samples.length>=3 && seconds>0 ? size/seconds : 0};
     }
-    let bytes = 0, hits = 0, pending:Transfer, playlist:Fragment[], position:number, retryAt = 0, failures = 0;
+    let bytes = 0, hits = 0, pending:Transfer, playlist:Fragment[], generation=0, retryAt = 0, failures = 0;
     let mode = 0, state = 'wait', extra = 0, closed = false;
 
     function remove(key:string) {
@@ -76,48 +75,86 @@ import { discard, transfer } from './spill';
         return data instanceof ArrayBuffer?data:ArrayBuffer.prototype.slice.call(data,0);
       });
     }
-    // When switching a populated RAM queue to Auto, keep every block readable
-    // until its write succeeds. Move the far end first, one block at a time.
-    async function moveTail(){
-      if(moving || bytes-diskBytes<=HOT)return;
+    // A seek changes playback order without changing insertion order.
+    // Prefer the oldest covered segments, then the most distant future ones.
+    function evictionOrder(edge:number) {
+      return Array.from(cache).sort(([,a],[,b])=>{
+        const covered=a.end<=edge;
+        if(covered!==(b.end<=edge))return covered ? -1 : 1;
+        return covered ? a.start-b.start : b.start-a.start;
+      });
+    }
+    // Polling checks feasibility only. Evict atomically once the size is known.
+    function fits(size:number,start:number,commit=false) {
+      let total=bytes+size-limit;
+      let ram=hybrid && diskFailed ? bytes-diskBytes+size-HOT : 0;
+      if(total<=0 && ram<=0)return true;
+      if(size>limit)return false;
+      const edge=video.currentTime+ahead()+0.15;
+      const victims:string[]=[];
+      for(const [key,entry] of evictionOrder(edge)){
+        if(entry.end>edge && entry.start<=start)break;
+        if(total<=0 && entry.id)continue;
+        victims.push(key);
+        total-=entry.size;
+        if(!entry.id)ram-=entry.size;
+        if(total<=0 && ram<=0){
+          if(commit)for(const victim of victims)remove(victim);
+          return true;
+        }
+      }
+      return false;
+    }
+    // Keep consumed blocks readable while moving them to disk. Only rotate
+    // them out of RAM when an upcoming block actually needs their space.
+    async function balance(){
+      if(moving || !hybrid || diskFailed || (!diskBytes && bytes<=HOT))return;
       moving=true;
       try{
-        for(const [key,entry] of Array.from(cache).reverse()){
-          if(!hybrid || diskFailed || bytes-diskBytes<=HOT || closed)break;
-          if(entry.id || cache.get(key)!==entry)continue;
+        while(hybrid && !diskFailed && !closed){
+          const edge=video.currentTime+ahead()+0.15;
+          let cold:[string,Entry],past:[string,Entry],tail:[string,Entry];
+          for(const pair of cache){
+            const entry=pair[1];
+            if(entry.id){
+              if(entry.end>edge && (!cold || entry.start<cold[1].start))cold=pair;
+            }else if(entry.end<=edge){
+              if(!past || entry.start<past[1].start)past=pair;
+            }else if(!tail || entry.start>tail[1].start)tail=pair;
+          }
+          const ram=bytes-diskBytes;
+          if(cold && ram+cold[1].size<=HOT){
+            const [key,entry]=cold;
+            const data=await readDisk(key,entry);
+            if(cache.get(key)!==entry || bytes-diskBytes+entry.size>HOT)return;
+            entry.data=data;
+            discard(entry.id);
+            entry.id=undefined;
+            diskBytes-=entry.size;
+            continue;
+          }
+          if(ram<=HOT && (!past || !cold))return;
+          const [key,entry]=past || tail;
           const id=++nextId;
           const reply=await transfer(id,entry.data);
           if(!hybrid || cache.get(key)!==entry || !reply.ok){
             discard(id);
-            if(hybrid && cache.get(key)===entry)diskFailed=true;
-            break;
+            if(hybrid && cache.get(key)===entry){
+              diskFailed=true;
+              // A failed migration from RAM-only may have started above HOT.
+              for(const [victim,block] of evictionOrder(edge)){
+                if(bytes-diskBytes<=HOT)break;
+                if(!block.id)remove(victim);
+              }
+            }
+            return;
           }
           entry.id=id;
           entry.data=undefined;
           diskBytes+=entry.size;
         }
-      }finally{moving=false;}
-    }
-    // Move the nearest disk block into a free RAM slot before hls.js needs it.
-    // A seek straight into the cold tail also works while a promotion is pending.
-    function warm(){
-      if(warming || !diskBytes || closed)return;
-      for(const [key,entry] of cache){
-        if(!entry.id)continue;
-        if(bytes-diskBytes+entry.size>HOT)return;
-        warming=true;
-        readDisk(key,entry).then(data=>{
-          if(cache.get(key)!==entry || bytes-diskBytes+entry.size>HOT)return;
-          entry.data=data;
-          discard(entry.id);
-          entry.id=undefined;
-          diskBytes-=entry.size;
-        }).catch(()=>{}).finally(()=>{
-          warming=false;
-          if(!diskFailed)warm();
-        });
-        return;
-      }
+      }catch{ /* Missing blocks fall back to the player loader. */ }
+      finally{moving=false;}
     }
     function cancel() {
       pending?.controller.abort();
@@ -127,7 +164,7 @@ import { discard, transfer } from './spill';
       limit = nextLimit;
       if (bytes <= limit) return;
       cancel();
-      for (const [key, entry] of Array.from(cache).reverse()) {
+      for (const [key, entry] of evictionOrder(video.currentTime+ahead()+0.15)) {
         blocked = { key, size: entry.size };
         remove(key);
         if (bytes <= limit) break;
@@ -142,7 +179,42 @@ import { discard, transfer } from './spill';
       samples.length = 0;
       blocked = null;
       bytes = hits = extra = failures = retryAt = first = 0;
-      playlist = position = refused = null;
+      playlist = refused = null;
+      generation++;
+    }
+
+    const currentDetails=()=>hls.latestLevelDetails || hls.levels?.[hls.loadLevel]?.details;
+    function syncPlaylist(fragments:Fragment[]){
+      if(playlist===fragments)return;
+      const same=playlist?.length===fragments.length && fragments.every((f,i)=>{
+        const old=playlist[i];
+        return f===old || (f && old && segmentKey(f)===segmentKey(old) &&
+          f.start===old.start && f.duration===old.duration && supported(f)===supported(old));
+      });
+      if(!same)reset();
+      playlist=fragments;
+      let last=-Infinity;
+      ordered=fragments.every(f=>{
+        if(!f)return true;
+        if(!Number.isSafeInteger(f.sn) || f.sn<=last)return false;
+        last=f.sn;
+        return true;
+      });
+    }
+    // Keep a private copy of complete foreground responses if space permits.
+    // The player can detach its own buffer immediately in onSuccess.
+    function remember(frag:Fragment,key:string,data:ArrayBuffer,ms:number,session:number){
+      if(session!==generation || closed || mode!==-1 || cache.has(key) || !ordered ||
+          !data?.byteLength || data.byteLength>MAX_FRAGMENT || bytes+data.byteLength>limit ||
+          Object.prototype.toString.call(data)!=='[object ArrayBuffer]' ||
+          currentDetails()?.fragments!==playlist || !playlist.includes(frag) ||
+          !supported(frag) || key!==segmentKey(frag) || video.mediaKeys ||
+          (hybrid && bytes-diskBytes+data.byteLength>HOT && (diskFailed || moving)))return;
+      const copy=ArrayBuffer.prototype.slice.call(data,0);
+      cache.set(key,{start:frag.start,end:frag.start+frag.duration,size:copy.byteLength,
+        data:copy,transferMs:Math.max(1,ms)});
+      bytes+=copy.byteLength;
+      void balance();
     }
 
     // Preserve the site's loader on every miss, error, seek, and non-main request.
@@ -154,7 +226,14 @@ import { discard, transfer } from './spill';
           const eligible = this.stats?.loading && !closed && mode === -1 && !context.part &&
             context.responseType === 'arraybuffer' && !context.rangeEnd &&
             supported(context.frag) && context.frag.url === url;
-          if (!eligible) return super.load(context, options, callbacks);
+          if(!eligible)return super.load(context,options,callbacks);
+          const details=currentDetails();
+          if (!details?.fragments?.length || details.live || video.mediaKeys ||
+              config.xhrSetup || config.fetchSetup || hls.audioTracks?.some(track=>track.url))
+            return super.load(context, options, callbacks);
+          syncPlaylist(details.fragments);
+          if(!ordered)return super.load(context,options,callbacks);
+          const session=generation;
 
           const key = segmentKey(context.frag);
           const native = () => {
@@ -162,10 +241,17 @@ import { discard, transfer } from './spill';
             busy.add(this);
             if (pending?.key === key || ahead() < 15) cancel();
             const wrapped = { ...callbacks };
-            for (const key of ['onSuccess','onError','onAbort','onTimeout']) {
-              wrapped[key] = (...args:unknown[]) => {
+            const started=performance.now();
+            for (const event of ['onSuccess','onError','onAbort','onTimeout']) {
+              wrapped[event] = (...args:unknown[]) => {
                 busy.delete(this);
-                return callbacks[key]?.(...args);
+                if(event==='onSuccess' && !this.cancelled){
+                  const response=args[0] as {data?:ArrayBuffer;code?:number};
+                  if(response?.code===undefined || response.code===200){
+                    read(()=>remember(context.frag,key,response?.data,performance.now()-started,session));
+                  }
+                }
+                return callbacks[event]?.(...args);
               };
             }
             return super.load(context, options, wrapped);
@@ -277,14 +363,14 @@ import { discard, transfer } from './spill';
         const size = data.byteLength;
         if (pending !== job) return;
         if (!size || size > MAX_FRAGMENT) throw new Error('size');
-        if (bytes + size <= limit) {
+        if (fits(size,job.start,true)) {
           const now = performance.now();
           const transferMs = Math.max(1,now-started);
           let id:number;
           if(hybrid && !diskFailed && (diskBytes || bytes+size>HOT)){
             id=++nextId;
             const result=await transfer(id,data);
-            if(pending!==job || bytes+size>limit){
+            if(pending!==job || !fits(size,job.start,true)){
               discard(id);
               return;
             }
@@ -294,7 +380,7 @@ import { discard, transfer } from './spill';
               id=undefined;
             }
           }
-          if(hybrid && diskFailed && !id && bytes-diskBytes+size>HOT){
+          if(hybrid && diskFailed && !id && !fits(size,job.start,true)){
             blocked={key,size};
             state='full';
             return;
@@ -303,7 +389,8 @@ import { discard, transfer } from './spill';
           samples.push({size,ms:transferMs,seconds:job.duration});
           if (samples.length>6) samples.shift();
           lastSample=now;
-          cache.set(key, id ? {id,size,transferMs} : {data,size,transferMs});
+          cache.set(key,{start:job.start,end:job.start+job.duration,size,transferMs,
+            id,data:id?undefined:data});
           if(id)diskBytes+=size;
           bytes += size;
         } else {
@@ -338,22 +425,10 @@ import { discard, transfer } from './spill';
         cancel();
         return 'wait';
       }
-      const details = hls.latestLevelDetails || hls.levels?.[hls.loadLevel]?.details;
+      const details = currentDetails();
       const fragments = details?.fragments;
       if (!fragments?.length) { cancel(); return 'wait'; }
-      // A forward seek (including skipping the opening) can still use the cached tail.
-      if (playlist !== fragments || position > video.currentTime + 1) {
-        reset();
-        playlist = fragments;
-        let last = -Infinity;
-        ordered = fragments.every(f => {
-          if (!f) return true;
-          if (!Number.isSafeInteger(f.sn) || f.sn <= last) return false;
-          last = f.sn;
-          return true;
-        });
-      }
-      position = video.currentTime;
+      syncPlaylist(fragments);
       if (hls.audioTracks?.some(track => track.url)) {
         restriction='audio';
         cancel();
@@ -375,7 +450,6 @@ import { discard, transfer } from './spill';
         if (!frag) continue;
         const end = frag.start + frag.duration;
         if (end <= edge + 0.15) {
-          if (cache.size) remove(segmentKey(frag));
           first = i + 1;
           continue;
         }
@@ -386,8 +460,7 @@ import { discard, transfer } from './spill';
         cursor = end;
         extra = Math.max(0, cursor - edge);
       }
-      if(hybrid && !diskFailed && bytes-diskBytes>HOT)void moveTail();
-      warm();
+      void balance();
       if (!next) { cancel(); return 'end'; }
       // Keep the loader attached: existing fragments remain playable on hold.
       if (held || window.navigator?.onLine === false || window.navigator?.connection?.saveData) {
@@ -403,14 +476,36 @@ import { discard, transfer } from './spill';
       }
       if (blocked?.key !== key) blocked = null;
       const needed=blocked?.size ?? 1;
-      if (bytes+needed>limit || (hybrid && diskFailed && bytes-diskBytes+needed>HOT)) return 'full';
+      if (!fits(needed,next.start)) return 'full';
       blocked = null;
       if (Date.now() < retryAt) return 'retry';
       if (!pending) {
-        const job:Transfer = pending = { url: next.url, duration:next.duration, key, controller: new AbortController() };
+        const job:Transfer = pending = { url: next.url, start:next.start, duration:next.duration, key, controller: new AbortController() };
         job.done = fetchOne(job);
       }
       return 'fetch';
+    }
+
+    // Count only the continuous interval reaching the playhead, including
+    // the player's own ranges. A seek can leave holes between cached islands.
+    function coverage(){
+      const now=video.currentTime, ranges=video.buffered, edge=now+ahead()+0.15;
+      let reclaimable=0, left=now, i=ranges.length-1;
+      for(const entry of cache.values())if(entry.end<=edge)reclaimable+=entry.size;
+      function extend(){
+        while(i>=0 && ranges.end(i)>=left-0.15){
+          left=Math.min(left,ranges.start(i--));
+        }
+      }
+      extend();
+      for(let j=Math.min(first,(playlist?.length||0)-1);j>=0;j--){
+        const frag=playlist[j];
+        if(!frag || frag.start>=left)continue;
+        if(frag.start+frag.duration<left-0.15 || !cache.has(segmentKey(frag)))break;
+        left=frag.start;
+        extend();
+      }
+      return {behind:Math.max(0,now-left),reclaimable};
     }
 
     function step() {
@@ -453,7 +548,7 @@ import { discard, transfer } from './spill';
         }
         return { actual: Math.min(config.maxBufferLength, config.maxMaxBufferLength),
           state: !Loader && mode === -1 ? 'limited' : state, extra, bytes, diskBytes, diskFailed,
-          hits, held, bufferOnly: !Loader, restriction, ...metrics() };
+          hits, held, bufferOnly: !Loader, restriction, ...metrics(), ...(mode===-1 && Loader ? coverage() : {}) };
       },
       close() {
         closed = true;

@@ -1,5 +1,5 @@
 export interface Fragment {
-  type:string; sn:number; url:string; start:number; duration:number;
+  type:string; sn:number; level?:number; url:string; start:number; duration:number;
   gap?:boolean; encrypted?:boolean; byteRange?:number[];
 }
 
@@ -35,5 +35,5 @@ export interface Detection {
   native?:boolean;
 }
 export interface Transfer {
-  key:string; url:string; duration:number; controller:AbortController; done?:Promise<void>;
+  key:string; url:string; start:number; duration:number; controller:AbortController; done?:Promise<void>;
 }

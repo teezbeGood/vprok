@@ -30,6 +30,10 @@ Keep the 2.1.2 and 2.2.0 ZIPs in `dist/`. Run `node tests/browser-bench.cjs` and
 
 For a Node cross-check use `node --expose-gc tests/cache-bench.cjs dist/vprok-2.1.2-chrome.zip ram` and `node --expose-gc tests/cache-bench.cjs dist/vprok-2.2.0-chrome.zip hybrid`. The Node adapter uses disposable files and reports retained buffers and process RSS.
 
+### Reproduce the rewind test
+
+Run `node tests/rewind-bench.cjs dist/vprok-2.4.0-chrome.zip` with one or more trusted local builds. Open each loopback URL in turn and click **Run rewind test**. The harness simulates a player seeking from 67 seconds back to 1 second. The local HTTP server counts every request for seven synthetic 12 MiB segments with HTTP caching disabled. The test checks all seven payloads, including reads from browser OPFS. Expect seven total requests, zero repeats and zero disk usage after cleanup. The older 2.2.0 build repeats all seven requests.
+
 ## Unpacked updates
 
 The builder writes `build.json` last. Its ID is derived from sorted file hashes before the updater constants are inserted. The final checksums cover all shipped files except the marker itself. These checks detect incomplete copies and do not authenticate a publisher. Use a trusted local build directory. A changed package with the same version can reload. Downgrades and changed permission lists require manual intervention.

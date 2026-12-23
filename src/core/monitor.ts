@@ -32,6 +32,8 @@
         rate: Number.isFinite(r.rate) && r.rate>0 ? r.rate : 0,
         density: Number.isFinite(r.density) && r.density>0 ? r.density : 0,
         reason: ['live','protected','embedded','unknown'].includes(r.reason) ? r.reason : undefined,
+        behind: Number.isFinite(r.behind) && r.behind>0 ? r.behind : 0,
+        reclaimable: Number.isFinite(r.reclaimable) && r.reclaimable>0 ? Math.min(r.reclaimable,r.bytes) : 0,
         extra: Number.isFinite(r.extra) ? r.extra : 0,
         bytes: Number.isFinite(r.bytes) ? r.bytes : 0,
         diskBytes: Number.isFinite(r.diskBytes) && r.diskBytes>0 ? r.diskBytes : 0,
@@ -81,6 +83,7 @@
     rank(visible && settings.target ? (video.paused ? 1 : 2)*1e8 + area : 0, {
       limit:continuous ? settings.limitMiB : 0,
       hybrid:settings.hybrid,
+      reclaimable:Math.floor((report.reclaimable||0)/1048576),
       used:Math.ceil(Math.max(0,report.bytes||0)/1048576),
       foreground:!document.hidden, playing:!!video && !video.paused,
       idle:held===true || report.state==='end' || report.state==='limited'

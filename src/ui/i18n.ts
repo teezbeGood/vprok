@@ -62,7 +62,7 @@ const VprokUI = (() => {
     ramOnly:['Только память','RAM only'],
     storageHelp:['Первые 64 МиБ в памяти, остальное временно на диске. При закрытии вкладки кеш очищается.','Up to 64 MiB in RAM, then temporary disk storage. Closing the tab clears the cache.'],
     ramHelp:['Весь запас хранится в оперативной памяти.','The entire queue stays in RAM.'],
-    inMemory:['В памяти {0} · на диске {1}','RAM {0} · disk {1}'],
+    cacheDetails:['Вперёд {0}\nНазад {1}\nВ памяти {2}\nНа диске {3}','Ahead {0}\nBehind {1}\nRAM {2}\nDisk {3}'],
     until:['До заполнения кеша или конца видео','Until the cache fills or the video ends'],
     fallback:['Диск недоступен · только память','Disk unavailable · RAM only'],
     capped:['Плеер ограничил запас до {0}. Попробуй снизить качество.','The player limited buffering to {0}. Try lowering the quality.'],

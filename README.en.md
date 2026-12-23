@@ -8,7 +8,7 @@
 
 ## Install 2.2
 
-Extract `vprok-2.2.0-chrome.zip` to a permanent folder. In `chrome://extensions/` enable Developer mode, click Load unpacked and select the folder containing `manifest.json`. From a source build select `dist/universal/`.
+Extract `vprok-2.4.0-chrome.zip` to a permanent folder. In `chrome://extensions/` enable Developer mode, click Load unpacked and select the folder containing `manifest.json`. From a source build select `dist/universal/`.
 
 When upgrading from a version without the timer, click Reload on the extension card once in `chrome://extensions/`. Then rebuild or extract each new ZIP into the same folder. Vprok checks local files on browser startup and every five minutes. No site visit is needed. Permission changes require a manual extension reload.
 
@@ -31,7 +31,7 @@ For **To end**, choose how to store the extra queue in Settings.
 - **Auto · RAM and disk** is the default. Up to 64 MiB of nearby segments per queue stay in RAM. Later segments temporarily use the extension’s private storage in the browser profile. Disk caching requires [binary extension messaging](https://developer.chrome.com/blog/structured-clone-messaging) in Chrome 148+. If writing fails, a rolling memory buffer remains available. Hover over cache usage to see the split.
 - **RAM only** uses memory up to the selected limit. Incognito always uses RAM only. Switching to this mode clears disk segments and may require fetching them again.
 
-The time beside the speed estimates when the cache will fill or the video will finish downloading, whichever comes first. As playback frees space, prefetching resumes. Closing or reloading the tab clears the queue. After an interruption, leftover files are removed the next time the extension starts.
+The time beside the speed estimates when the cache will fill or the video will finish downloading, whichever comes first. Downloaded segments remain available for rewinding within the limit. When space runs low, the oldest segments behind playback are evicted first. Hover over the cache meter to see continuous coverage in both directions. Switching quality or source may require a fresh download. Closing or reloading the tab clears the queue. After an interruption, leftover files are removed the next time the extension starts.
 
 Vprok has no permanent host permissions at installation and keeps no viewing history. [Privacy policy](PRIVACY.md).
 
