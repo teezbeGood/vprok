@@ -11,6 +11,15 @@ Use Node.js 22.18 or newer with npm. Install the pinned dependencies with `npm c
 | `npm run check` | Type-check, build and run all tests |
 | `npm run privacy` | Regenerate PRIVACY.md from the local bilingual page |
 
+## Contributing a change
+
+1. Start a focused branch from the latest `main`. If you do not have write access, fork the repository and push the branch to your fork.
+2. Add a regression test for a bug fix when possible. Run `npm run check` and test the affected behavior in Chrome. For UI changes, check both languages and themes. Remove personal data, tokens and signed media URLs from screenshots and logs.
+3. Open a pull request targeting `main`. Explain the user impact, how you checked it and any changes to permissions, storage or network requests. Leave generated archives and `dist/` out of the commit.
+4. Update the branch if `main` moves. Wait for the required `build` check and address review feedback before merging. Use a pull request for every change, including maintainer changes. A second reviewer is optional.
+
+Keep release tags and version bumps separate from routine contributions. For a release PR, follow the release steps below.
+
 ## Architecture
 
 - `src/core/` holds the queue, monitor, document session, preference client and cross-tab memory scheduler.
@@ -40,8 +49,29 @@ The builder writes `build.json` last. Its ID is derived from sorted file hashes 
 
 Test by loading the unpacked extension, rebuilding with a visible change and waiting for the alarm without opening a site. Check that a playing tab defers the update and that saved connections return without page navigation. The existing MAIN-world playback engine remains in an open document until navigation.
 
+## Continuous integration
+
+| Trigger | Result |
+| --- | --- |
+| Pull request to `main` | Type checks, build, tests, release notes preview and checksum verification |
+| Manual run in Actions | Same checks, with no publication |
+| Merge to `main` | CodeQL runs independently. The extension build does not repeat. |
+| New `vX.Y.Z` tag | Full checks, tag validation and publication from the verified artifact |
+
+The build has read-only access and retains the ZIP, checksum and release notes for 14 days. Only the release job for a new tag in the original public repository can write a GitHub Release. It downloads the artifact from the same run and verifies the ZIP again. Chrome Web Store publication is separate.
+
 ## Release
 
-Keep the version in package.json, package-lock.json, assets/manifest.json and assets/privacy.html aligned. Update the documentation, run `npm run privacy` and `npm run check`. Verify the checksum from `dist/` with `shasum -a 256 -c *.zip.sha256` on macOS. A Chrome package has manifest.json at its root.
+1. In a release PR, align the versions in `package.json`, `package-lock.json`, `assets/manifest.json` and `assets/privacy.html`. Update both READMEs and add one non-empty `## X.Y.Z` section in `CHANGELOG.md`. Its contents become the release description.
+2. Run `npm run privacy`, `npm run check` and `node tools/release-notes.mts`. Review the rendered text, install the ZIP in Chrome and verify the behavior. Merge the PR after the checks pass.
+3. From a clean checkout, tag the merged commit in the upstream repository. The version must be new. Never move an existing release tag.
 
-GitHub Actions runs on pushes to main, pull requests to main, version tags and manual triggers. Each tag must equal v followed by the package version. The workflow retains the ZIP and checksum for 14 days. It does not publish a release or submit to the Chrome Web Store.
+```sh
+git switch main
+git pull --ff-only origin main
+tag="v$(node -p "require('./package.json').version")"
+git tag -a "$tag" -m "Vprok $tag"
+git push origin "refs/tags/$tag"
+```
+
+The tag must point to the result of a merged PR on `main`. Check the Actions run and the published ZIP and SHA-256 file on the Releases page. If publication fails, inspect the job log before retrying the failed run.

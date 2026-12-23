@@ -4,9 +4,9 @@
 
 **Pause a video and let it buffer.** Vprok for Chrome 111+ shows how much playback time you have in reserve and keeps loading on compatible players. Leave the tab open. You can close the popup.
 
-[Русский](README.md) · [Privacy](PRIVACY.md) · [Building](CONTRIBUTING.md)
+[Русский](README.md) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md#contributing-a-change)
 
-## Install 2.2
+## Install
 
 Extract `vprok-2.4.0-chrome.zip` to a permanent folder. In `chrome://extensions/` enable Developer mode, click Load unpacked and select the folder containing `manifest.json`. From a source build select `dist/universal/`.
 

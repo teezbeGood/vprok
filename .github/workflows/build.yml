@@ -2,7 +2,6 @@ name: Build Chrome extension
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -24,10 +23,9 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - run: npm ci
-      - name: Verify release tag
-        if: github.ref_type == 'tag'
-        run: node -e "require('node:assert/strict').equal(process.env.GITHUB_REF_NAME, 'v'+require('./package.json').version)"
       - run: npm run check
+      - name: Validate the version and extract release notes
+        run: node tools/release-notes.mts > dist/release-notes.md
       - name: Verify checksum
         working-directory: dist
         run: sha256sum --check --strict *.zip.sha256
@@ -38,6 +36,49 @@ jobs:
           path: |
             dist/vprok-[0-9]*.zip
             dist/vprok-[0-9]*.zip.sha256
+            dist/release-notes.md
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  release:
+    needs: build
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted &&
+      github.repository_id == '1507364927' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      # Do not check out or run project code with the write token.
+      - name: Check repository, tag and merged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo" --jq 'select(.private == false) | .id')" = 1507364927
+          test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          merged=$(gh api "$repo/commits/$GITHUB_SHA/pulls" \
+            --jq '.[] | select(.merged_at and .base.ref == "main") | .merge_commit_sha')
+          grep -Fxq "$GITHUB_SHA" <<< "$merged" || {
+            echo "::error::Tag the result of a merged pull request to main."
+            exit 1
+          }
+      - name: Publish the verified Chrome ZIP and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n vprok-chrome
+          zip="vprok-${GITHUB_REF_NAME#v}-chrome.zip"
+          test -s release-notes.md
+          sha256sum "$zip" | cmp - "$zip.sha256"
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Впрок ${GITHUB_REF_NAME#v} · Vprok for Chrome" --notes-file release-notes.md "$zip" "$zip.sha256"
