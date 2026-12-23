@@ -2,41 +2,65 @@
 
 # Vprok
 
-**Pause a video and let it buffer.** Vprok for Chrome 111+ shows how much playback time you have in reserve and keeps loading on compatible players. Leave the tab open. You can close the popup.
+**Pause a video and let it buffer.** On compatible players, Vprok keeps fetching video after the player's own buffer fills. You can close the extension popup. Leave the video tab open.
 
-[Русский](README.md) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md#contributing-a-change)
+**[Download Vprok for Chrome](https://github.com/teezbeGood/vprok/releases/latest)** · [Русский](README.md) · [Changelog](CHANGELOG.md)
 
 ## Install
 
-Extract `vprok-2.4.0-chrome.zip` to a permanent folder. In `chrome://extensions/` enable Developer mode, click Load unpacked and select the folder containing `manifest.json`. From a source build select `dist/universal/`.
+1. Under **Assets** on the latest release, download the file ending in `-chrome.zip`. Extract it to a permanent folder.
+2. In Chrome 111 or later, open `chrome://extensions/` and enable **Developer mode**.
+3. Click **Load unpacked** and select the folder containing `manifest.json`.
 
-When upgrading from a version without the timer, click Reload on the extension card once in `chrome://extensions/`. Then rebuild or extract each new ZIP into the same folder. Vprok checks local files on browser startup and every five minutes. No site visit is needed. Permission changes require a manual extension reload.
+## Buffer a video
 
-During playback, prefetching or while extra segments remain cached, Vprok checks again in about a minute. Close the tab after viewing to allow the update. Vprok reconnects to authorized pages without reloading them. One-time access requires another click.
+1. Start a video on an HTTPS page and open Vprok.
+2. For a video on the page, click **Connect once**. For a player embedded from another site, check its domain, click **Connect player** and confirm access in Chrome. Vprok remembers the site and player together.
+3. Select **To end** if available and pause the video. The large counter estimates how long you can watch without fetching more data. Mint shows the player buffer and violet shows the extra cache.
 
-## Use Vprok
+In Settings, enable **Always on this site**, disconnect a player or disable a site. **Default** restores the player's settings and clears the extra cache.
 
-1. Start a video on an HTTPS page and open the popup.
-2. For a video on the page, select **Connect once**. For an embedded player, check the displayed host and select **Connect player**. Confirm access in Chrome. Vprok remembers the site and player together. If the player does not connect immediately, reload the page and start playback.
-3. Choose a mode. Default leaves loading to the player and clears the extra queue.
+### Supported players
 
-Compatible hls.js players can target two or five minutes. **To end** also queues supported unencrypted segments when the loader is available. Shaka Player and dash.js support buffer targets on exposed instances. Direct MP4, M4V, WebM and Ogg files use browser-managed preloading. Live, protected and other HTML5 media may offer measurement only. Direct HTTPS embeds are detected by size and video hints. Nested, hidden, redirected or sandboxed frames may be inaccessible.
+| Source | Available controls |
+| --- | --- |
+| Compatible hls.js players, including some Flowplayer, Kodik and Vidstack integrations | Two or five minutes. **To end** also queues supported unencrypted segments when the loader is accessible |
+| Shaka Player and dash.js with accessible controls | Two or five minutes |
+| Direct HTTPS links to MP4, M4V, WebM and Ogg | **Auto** asks Chrome to preload media |
+| Other HTML5 players, live streams and protected media | Buffer measurement where available |
 
-Use Settings to enable **Always on this site**, disconnect a player or disable a site. Incognito supports one-time connections without cross-origin embeds.
+If Vprok cannot find the video, start playback and click **Search again**. Some players need a page reload after you grant access. Hidden, nested, sandboxed or redirected embeds may be inaccessible. Chrome can suspend background tabs. If the buffer keeps running out, try a lower video quality.
 
-Mint shows player buffer and violet shows extra cache. By default each queue can hold 512 MiB within a shared 1 GiB budget across tabs. Active tabs have priority for free space. Limits exclude playback buffers, temporary copies and total traffic. Chrome may suspend background tabs.
+## Rewinding and cache usage
 
-For **To end**, choose how to store the extra queue in Settings.
+In **To end** mode, hover over the cache meter to see continuous coverage ahead and behind, plus RAM and disk usage. The estimate beside the speed counts down to a full cache or the end of the video, whichever comes first.
 
-- **Auto · RAM and disk** is the default. Up to 64 MiB of nearby segments per queue stay in RAM. Later segments temporarily use the extension’s private storage in the browser profile. Disk caching requires [binary extension messaging](https://developer.chrome.com/blog/structured-clone-messaging) in Chrome 148+. If writing fails, a rolling memory buffer remains available. Hover over cache usage to see the split.
-- **RAM only** uses memory up to the selected limit. Incognito always uses RAM only. Switching to this mode clears disk segments and may require fetching them again.
+Each player can hold 512 MiB by default, within a shared 1 GiB budget across tabs. Active tabs have priority. These limits cover stored segments. The player's buffer, temporary copies and total traffic are separate.
 
-The time beside the speed estimates when the cache will fill or the video will finish downloading, whichever comes first. Downloaded segments remain available for rewinding within the limit. When space runs low, the oldest segments behind playback are evicted first. Hover over the cache meter to see continuous coverage in both directions. Switching quality or source may require a fresh download. Closing or reloading the tab clears the queue. After an interruption, leftover files are removed the next time the extension starts.
+- **Auto · RAM and disk** is the default. Up to 64 MiB of nearby segments per queue stay in RAM. Other segments can use temporary storage in the browser profile. Disk caching requires [binary messaging](https://developer.chrome.com/blog/structured-clone-messaging) in Chrome 148+. If writes fail, a limited memory buffer remains available.
+- **RAM only** uses memory up to your chosen limit. Switching to it clears disk segments. Incognito always uses RAM and supports one-time connections without cross-origin embeds.
 
-Vprok has no permanent host permissions at installation and keeps no viewing history. [Privacy policy](PRIVACY.md).
+When space runs low, the oldest segments behind playback are evicted first. Changing source or quality may require a fresh download. Closing or reloading the tab clears the cache. If cleanup is interrupted, leftover files are removed the next time the extension starts.
 
-## Build and license
+Vprok stores settings locally, keeps no viewing history and requests permanent site access only when you connect. [Privacy policy](PRIVACY.md)
 
-With Node.js 22.18+ run `npm ci` and `npm run check`. The unpacked extension, ZIP and SHA-256 checksum appear in `dist/`. Run `npm run dev` to watch for changes. [Build and CI guide](CONTRIBUTING.md).
+## Update
 
-© 2026 [teezbeGood](https://github.com/teezbeGood). [GNU GPL version 3 only](LICENSE) (SPDX `GPL-3.0-only`).
+Extract the new ZIP into the same folder. Vprok checks local files on browser startup and every five minutes. It does not download releases from GitHub. During playback, prefetching or while cached segments remain, it retries in about a minute. Close the tab after viewing to release the cache.
+
+Reload the extension in `chrome://extensions/` if permissions change or the installed version predates the timer. Reconnect one-time sessions. To use the new player code on an open page, reload it once you no longer need the buffer.
+
+## Development
+
+Use Node.js 22.18+ and npm. From the repository root, run these commands.
+
+```sh
+npm ci
+npm run check
+```
+
+Load `dist/universal/` as an unpacked extension. The ZIP and SHA-256 file appear in `dist/`. Use `npm run dev` to rebuild on edits.
+
+[Architecture](docs/architecture.md) · [Testing and benchmarks](docs/testing.md) · [CI and releases](docs/release.md) · [Contributing](CONTRIBUTING.md)
+
+© 2026 [teezbeGood](https://github.com/teezbeGood) · [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`)
